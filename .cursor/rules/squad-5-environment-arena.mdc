@@ -1,0 +1,12 @@
+---
+description: Squad 5 environment arena — load .agents/squads/5-environment-arena.md before editing
+globs: cell_games_arena.tscn,build_arena.gd,scripts/ArenaDestructionManager.gd
+alwaysApply: false
+---
+
+# Squad 5 — Arena & Environment
+
+**SoT:** leer `.agents/squads/5-environment-arena.md`.
+
+- Skills: `3d-essentials`, `rendering-pipeline`, `physics-system`, `godot-performance-optimization`, `scene-organization`.
+- Ring: `RING_HALF_SIZE = 16.0` (suelo ring Y=0.5).

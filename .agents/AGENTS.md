@@ -1,5 +1,8 @@
 # AGENTS.md - DBZVR Godot VR Game Studio Workspace
 
+> **Fuente de verdad única.** Squads, skills, invariantes y hooks viven aquí (`.agents/`).
+> Cursor no duplica el conocimiento: `.cursor/rules/*.mdc` y `.cursor/hooks.json` son **adaptadores finos** que apuntan a estos archivos. Editar SoT aquí; no copiar invariantes largas a `.cursor/`.
+
 ## Motor y Entorno
 - **Motor:** Godot 4.3+ / 4.8 (Mobile / Compatibility)
 - **Target:** Meta Quest 3 OpenXR VR (90 FPS estables)
@@ -29,7 +32,7 @@
     2. **Automático por hook:** ofrecer cerrar un `git commit` con el marcador `[apk]` para que `.agents/hooks.json` abra automáticamente la ventana independiente de Windows (`build_apk.ps1` + parada de Gradle daemon + confirmación interactiva `[S/N]` de `adb install`).
   - **NUNCA** desplegar ni instalar el APK en los lentes sin autorización explícita del usuario. Cuando autorice, verificar `adb devices` primero.
 - **Informe Final Obligatorio:** concluir cada ciclo explicando qué cambió, dónde, por qué y la validación empírica realizada.
-- **Destilación Automática de Aprendizajes (Cero Regresiones Futuras):** cada vez que se descubra y resuelva un bug no trivial, una trampa de Godot/OpenXR o una nueva invariante de arquitectura, registrarla de inmediato en la sección `Invariantes Críticas` del Squad dueño (`.agents/squads/<squad>.md`) y en la memoria de sesión (`d:\openclaw\workspace\memory\YYYY-MM-DD.md` / `MEMORY.md`).
+- **Destilación Automática de Aprendizajes (Cero Regresiones Futuras):** cada vez que se descubra y resuelva un bug no trivial, una trampa de Godot/OpenXR o una nueva invariante de arquitectura, registrarla de inmediato en la sección `Invariantes Críticas` del Squad dueño (`.agents/squads/<squad>.md`) y en la memoria del repo (`memory/YYYY-MM-DD.md`).
 - **Ahorro de Tokens y Recordatorio Proactivo de Contexto:** al cerrar un hito/commit/APK, después de sesiones con muchas lecturas/imágenes o al detectar un cambio de Squad/dominio, recordar proactivamente al usuario cuándo conviene usar `/compact` (si sigue sobre el mismo bloque), cuándo abrir un chat nuevo (si cambia de dominio) y sugerir validar en Godot headless/escritorio y agrupar cambios en lote antes de compilar APK cuando ahorre tokens y tiempo.
 
 ---
@@ -53,3 +56,15 @@ Cada dominio del juego tiene un Squad dueño de sus archivos y sus skills (curad
 
 ### Coordinación entre Squads
 - Si una tarea cruza dos dominios (por ejemplo, un nuevo Súper Ataque requiere secuencia en `1B`, VFX en `4A` y sonido en `4B`), definir primero el **contrato de interfaz** (nombre de método/señal o `action_id`) y ejecutar cada Squad sobre sus propios archivos (en serie o en paralelo con `/teamwork`).
+
+---
+
+## Cursor adapter (híbrido)
+
+| Capa Cursor | Apunta a (SoT) |
+|---|---|
+| `.cursor/rules/dbzvr-core.mdc` | Este `AGENTS.md` (protocolo) |
+| `.cursor/rules/squad-*.mdc` | `.agents/squads/*.md` (globs por archivos) |
+| `.cursor/rules/graphify.mdc` | `.agents/rules/graphify.md` |
+| Skills descubiertas | `.agents/skills/` (51 activas; archive fuera) |
+| `.cursor/hooks.json` | `.agents/hooks/trigger_apk_build.ps1` (mismo script Claude/Cursor) |

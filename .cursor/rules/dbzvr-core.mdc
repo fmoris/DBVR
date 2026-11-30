@@ -1,0 +1,41 @@
+---
+description: DBZVR core — Godot VR Quest studio rules and squad router (source of truth in .agents/)
+alwaysApply: true
+---
+
+# DBZVR Core (Cursor adapter)
+
+**Fuente de verdad:** `.agents/` — no duplicar invariantes aquí. Este rule solo activa el protocolo en Cursor.
+
+## Antes de editar
+1. Identificar el Squad dueño en `.agents/AGENTS.md` (tabla router).
+2. Leer la ficha completa: `.agents/squads/<squad>.md`.
+3. Respetar fronteras de archivos; si cruza dominios, definir contrato (señal/`action_id`) primero.
+4. Cargar solo las skills listadas en esa ficha desde `.agents/skills/` (no el archive).
+
+## Motor y validación
+- Godot 4.8 Mobile / Meta Quest OpenXR / 90 FPS. CLI: siempre `--headless --xr-mode off`.
+- Tras editar GDScript/shaders/escenas: verificar headless (0 errores parse/runtime).
+- Visual/UI/anim: preview desktop (`run_desktop_preview.ps1`) **antes** de APK.
+
+## Git-flow
+- `main` = validado en visor VR. `develop` = integración. Trabajar en `feature/*` o `fix/*` desde `develop`.
+
+## APK
+- No compilar ni `adb install` dentro del chat. Entregar `build_apk.ps1` / `build_apk.bat`.
+- Hook `[apk]` en commit → ver `.agents/hooks/` (Cursor: `.cursor/hooks.json` llama el mismo script).
+- Nunca instalar en Quest sin autorización explícita del usuario.
+
+## Calidad GDScript
+- Tipado estático, física × `delta`, zero allocations en hot paths.
+- OpenXR hands: `/user/hand_tracker/left|right`. Escala 1:1.
+
+## Cierre de ciclo
+- Informe: qué / dónde / por qué / validación.
+- Bug no trivial → invariante en el squad dueño + `memory/YYYY-MM-DD.md` (repo local).
+- Mapa vivo: `FEATURE_MAP.md`. Arquitectura amplia: `graphify-out/` (rule graphify).
+
+## Prohibido
+- Soluciones híbridas silenciosas si un asset/extractor falla: parar, reportar, preguntar.
+- Inventar APIs fuera de los contratos del squad.
+- Activar `skills_archive/` o `roles_archive/` en runtime.

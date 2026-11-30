@@ -1,0 +1,12 @@
+---
+description: Squad 1B super beams — load .agents/squads/1b-super-beams.md before editing
+globs: scripts/SuperBeamSequenceController.gd,scripts/BeamClashController.gd,scripts/ProceduralKiProjectile.gd
+alwaysApply: false
+---
+
+# Squad 1B — Super Beams & Clash
+
+**SoT:** leer `.agents/squads/1b-super-beams.md`.
+
+- Skills: `godot-combat-system`, `godot-signal-architecture`, `tween-animation`, `physics-system`, `godot-raycasting-queries`.
+- No tocar MeleeTargetDome/FollowUp (1A) ni economía Ki/NP (2) sin contrato.

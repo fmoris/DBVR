@@ -1,0 +1,12 @@
+---
+description: Squad 3A XR gestures — load .agents/squads/3a-xr-gestures.md before editing
+globs: scripts/GesturePhaseTree.gd,xr_setup.gd,scripts/ki_sense_and_lockon.gd,openxr_action_map.tres
+alwaysApply: false
+---
+
+# Squad 3A — XR Gestures & Tracking
+
+**SoT:** leer `.agents/squads/3a-xr-gestures.md`.
+
+- Skills: `xr-development`, `godot-platform-vr`, `gdscript-advanced`, `godot-signal-architecture`.
+- En `character_instance.gd` solo manos OpenXR / IK 1P / escala métrica; resto es squad 2.

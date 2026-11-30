@@ -1,0 +1,13 @@
+---
+description: Squad 1A melee — load .agents/squads/1a-melee-sequences.md before editing
+globs: scripts/MeleeTargetDome.gd,scripts/FollowUpSequenceController.gd,scripts/MeleeLoreEventController.gd,scripts/HybridCombatController.gd,scripts/tests/test_melee_full_suite.gd,scripts/tests/test_followup_overhaul.gd
+alwaysApply: false
+---
+
+# Squad 1A — Melee & Cúpula
+
+**SoT:** leer `.agents/squads/1a-melee-sequences.md` (misión, fronteras, invariantes, gate).
+
+- Skills: `godot-genre-fighting`, `godot-combat-system`, `state-machine`, `physics-system`, `godot-signal-architecture` en `.agents/skills/`.
+- No inventar VFX/shaders ni fórmulas Ki/NP; no editar SuperBeam/BeamClash (1B).
+- `HybridCombatController.gd` es compartido: solo secciones melee/dash/guardia/desvío/Determinación.

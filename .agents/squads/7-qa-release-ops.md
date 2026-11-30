@@ -10,7 +10,8 @@ Operar las herramientas de validación rápida en escritorio (sin APK), pruebas 
 - `build_apk.ps1`
 - `build_apk.bat`
 - `.agents/hooks.json`
-- `.agents/hooks/trigger_apk_build.ps1`
+- `.agents/hooks/trigger_apk_build.ps1` (SoT; Cursor llama el mismo vía `.cursor/hooks.json`)
+- `.cursor/hooks.json` (adaptador fino; no duplicar lógica)
 - `scripts/tests/CombatSequenceRunner.gd`
 - `scripts/tests/test_followup_overhaul.gd`
 - `scripts/tests/test_melee_full_suite.gd`

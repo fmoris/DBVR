@@ -1,0 +1,12 @@
+---
+description: Squad 4A VFX shaders — load .agents/squads/4a-vfx-shaders.md before editing
+globs: scripts/ZenkaiVFXManager.gd,scripts/KiSmokeFX.gd,scripts/KiAuraPreview.gd,shaders/**,ki_sphere.gdshader,assets/vfx_zenkai/**,ki_aura_preview.tscn
+alwaysApply: false
+---
+
+# Squad 4A — VFX & Shaders
+
+**SoT:** leer `.agents/squads/4a-vfx-shaders.md`.
+
+- Skills: `godot-shader-vfx-library`, `shader-basics`, `godot-shaders-vfx`, `particles-vfx`, `rendering-pipeline`, `godot-polish`.
+- En `character_instance.gd` solo `_update_aura_visuals`. OmniLight dinámicos sin sombras + pool acotado.

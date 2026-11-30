@@ -1,0 +1,12 @@
+---
+description: Squad 2 Ki/BP systems — load .agents/squads/2-ki-bp-systems.md before editing
+globs: scripts/character_instance.gd,scripts/CombatAIController.gd,scripts/DramaticDirector.gd,scripts/DramaticMiniSceneController.gd,scripts/vr_hud.gd,vr_hud.tscn,scripts/MatchResultScreen.gd,scripts/vr_in_game_menu.gd
+alwaysApply: false
+---
+
+# Squad 2 — Ki / BP / HUD / IA
+
+**SoT:** leer `.agents/squads/2-ki-bp-systems.md`.
+
+- Skills: `godot-state-machine-advanced`, `godot-signal-architecture`, `godot-gdscript-mastery`, `game-ui-specialist`, `hud-system`.
+- `character_instance.gd` es compartido: stats/Ki/NP/Furia/Zenkai son de este squad; manos XR → 3A; aura visuals → 4A.
