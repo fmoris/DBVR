@@ -1,0 +1,12 @@
+---
+description: Squad 4B audio voices — load .agents/squads/4b-audio-voices.md before editing
+globs: scripts/AudioActionManager.gd,scripts/VoiceCombatManager.gd,assets/audio/**,default_bus_layout.tres,addons/dbzvr_voice/**
+alwaysApply: false
+---
+
+# Squad 4B — Audio & Voices
+
+**SoT:** leer `.agents/squads/4b-audio-voices.md`.
+
+- Skills: `audio-system`, `godot-audio`, `gdscript-advanced`.
+- Players temporales: `finished.connect(queue_free)`.

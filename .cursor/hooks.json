@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "hooks": {
+    "afterShellExecution": [
+      {
+        "command": "powershell -NoProfile -ExecutionPolicy Bypass -File \".agents/hooks/trigger_apk_build.ps1\"",
+        "matcher": "git\\s+commit",
+        "timeout": 15
+      }
+    ]
+  }
+}

@@ -10,14 +10,30 @@ try {
     if (-not [string]::IsNullOrWhiteSpace($rawInput)) {
         $payload = $rawInput | ConvertFrom-Json
         if ($null -ne $payload) {
+            # Claude/Antigravity: toolCall.args.CommandLine | Cursor: .command / .shell_command
             $cmdLine = ""
             if ($null -ne $payload.toolCall -and $null -ne $payload.toolCall.args -and $null -ne $payload.toolCall.args.CommandLine) {
                 $cmdLine = [string]$payload.toolCall.args.CommandLine
+            }
+            elseif ($null -ne $payload.command) {
+                $cmdLine = [string]$payload.command
+            }
+            elseif ($null -ne $payload.shell_command) {
+                $cmdLine = [string]$payload.shell_command
             }
 
             $toolError = ""
             if ($null -ne $payload.error) {
                 $toolError = [string]$payload.error
+            }
+            elseif ($null -ne $payload.stderr -and [string]$payload.stderr -match '(?i)error|failed|rejected') {
+                $toolError = [string]$payload.stderr
+            }
+            if ($null -ne $payload.exitCode -and [int]$payload.exitCode -ne 0) {
+                $toolError = "exitCode=$($payload.exitCode)"
+            }
+            elseif ($null -ne $payload.exit_code -and [int]$payload.exit_code -ne 0) {
+                $toolError = "exit_code=$($payload.exit_code)"
             }
 
             $isGitCommit = ($cmdLine -match '(?i)\bgit\b.*\bcommit\b')
