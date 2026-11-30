@@ -1,0 +1,12 @@
+---
+description: Squad 7 QA release ops — load .agents/squads/7-qa-release-ops.md before editing
+globs: zenkai_showcase.tscn,scripts/ZenkaiShowcaseViewer.gd,run_desktop_preview.ps1,build_apk.ps1,build_apk.bat,.agents/hooks/**,scripts/tests/**,FEATURE_MAP.md,scripts/debug/**,melee_hud_preview.tscn,export_presets.cfg
+alwaysApply: false
+---
+
+# Squad 7 — QA / Preview / Release
+
+**SoT:** leer `.agents/squads/7-qa-release-ops.md`.
+
+- Skills: `godot-headless-workflow`, `godot-auditor`, `godot-code-review`, `godot-debugging`, `godot-performance`, `mobile-development`, `export-pipeline`.
+- APK fuera del chat; instalar en Quest solo con OK explícito.

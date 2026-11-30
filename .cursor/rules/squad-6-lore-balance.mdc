@@ -1,0 +1,12 @@
+---
+description: Squad 6 lore balance — load .agents/squads/6-lore-balance.md before editing
+globs: resources/**,scripts/resources/**
+alwaysApply: false
+---
+
+# Squad 6 — Lore & Balance
+
+**SoT:** leer `.agents/squads/6-lore-balance.md`.
+
+- Skills: `resource-pattern`, `godot-resource-data-patterns`, `godot-director`, `godot-distiller`.
+- Canon Goku/Vegeta, transformaciones y poderes viven en `.tres` + resource scripts.

@@ -1,0 +1,12 @@
+---
+description: Squad 3B character animations — load .agents/squads/3b-character-animations.md before editing
+globs: scripts/ProceduralCombatAnimator.gd,scripts/ZenkaiAnimationLoader.gd,scripts/runtime_ragdoll_generator.gd,assets/animations/zenkai/**
+alwaysApply: false
+---
+
+# Squad 3B — Animations & Ragdoll
+
+**SoT:** leer `.agents/squads/3b-character-animations.md`.
+
+- Skills: `animation-system`, `godot-animation`, `godot-physics-3d`, `godot-gdscript-mastery`.
+- Preview desktop antes de APK para cambios de rig/animación.

@@ -1,0 +1,12 @@
+---
+description: Use graphify-out knowledge graph for architecture questions (SoT in .agents/rules/graphify.md)
+alwaysApply: false
+---
+
+# graphify (Cursor adapter)
+
+**SoT:** `.agents/rules/graphify.md`.
+
+- Preguntas de arquitectura/código: si existe `graphify-out/graph.json`, preferir `graphify query` / path / explain antes de grep masivo o `GRAPH_REPORT.md`.
+- Tras cambios de código en la sesión: `graphify update .` (AST-only) para mantener el grafo al día.
+- Wiki: si existe `graphify-out/wiki/index.md`, navegarla antes de abrir archivos crudos.
