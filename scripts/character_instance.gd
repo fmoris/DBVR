@@ -24,6 +24,8 @@ var current_transformation_index: int = -1
 var _active_np_multiplier: float = 1.0
 var _bp_popup_cooldown: float = 0.0
 var _pending_bp_popup_accum: float = 0.0
+var _bp_delta_popup_label: Label3D = null
+var _bp_delta_popup_tween: Tween = null
 var _passive_regen_cooldown: float = 0.0
 var _passive_notify_accum: float = 0.0
 var unlocked_powers: Array[String] = []
@@ -791,6 +793,12 @@ func swap_character_data(new_data: CharacterData) -> void:
 
 
 func _exit_tree() -> void:
+	if _bp_delta_popup_tween and is_instance_valid(_bp_delta_popup_tween):
+		_bp_delta_popup_tween.kill()
+		_bp_delta_popup_tween = null
+	if _bp_delta_popup_label and is_instance_valid(_bp_delta_popup_label):
+		_bp_delta_popup_label.queue_free()
+		_bp_delta_popup_label = null
 	if _ko_fall_tween and is_instance_valid(_ko_fall_tween):
 		_ko_fall_tween.kill()
 		_ko_fall_tween = null
@@ -1914,6 +1922,11 @@ func _get_player_xr_camera() -> Camera3D:
 	return null
 
 
+func _hide_bp_delta_popup() -> void:
+	if _bp_delta_popup_label and is_instance_valid(_bp_delta_popup_label):
+		_bp_delta_popup_label.visible = false
+
+
 func _spawn_bp_delta_popup(delta_bp: float, custom_tag: String = "") -> void:
 	if absf(delta_bp) < 80.0 and custom_tag == "":
 		return
@@ -1923,14 +1936,26 @@ func _spawn_bp_delta_popup(delta_bp: float, custom_tag: String = "") -> void:
 	if not cam or not is_instance_valid(cam):
 		return
 
-	var lbl := Label3D.new()
-	lbl.name = "BPDeltaPopup_" + str(Time.get_ticks_msec())
-	lbl.billboard = BaseMaterial3D.BILLBOARD_DISABLED
-	lbl.no_depth_test = true
-	lbl.pixel_size = 0.0014
-	lbl.font_size = 24
-	lbl.outline_size = 10
-	lbl.render_priority = 115
+	if _bp_delta_popup_tween and is_instance_valid(_bp_delta_popup_tween):
+		_bp_delta_popup_tween.kill()
+		_bp_delta_popup_tween = null
+
+	var lbl: Label3D = _bp_delta_popup_label
+	if lbl == null or not is_instance_valid(lbl):
+		lbl = Label3D.new()
+		lbl.name = "BPDeltaPopup"
+		lbl.billboard = BaseMaterial3D.BILLBOARD_DISABLED
+		lbl.no_depth_test = true
+		lbl.pixel_size = 0.0014
+		lbl.font_size = 24
+		lbl.outline_size = 10
+		lbl.render_priority = 115
+		_bp_delta_popup_label = lbl
+	if lbl.get_parent() != cam:
+		if lbl.get_parent():
+			lbl.reparent(cam)
+		else:
+			cam.add_child(lbl)
 
 	var int_delta: int = int(roundf(delta_bp))
 	var sign_str: String = "+" if int_delta >= 0 else "-"
@@ -1947,9 +1972,8 @@ func _spawn_bp_delta_popup(delta_bp: float, custom_tag: String = "") -> void:
 		col = Color(1.0, 0.88, 0.18)
 	lbl.modulate = col
 	lbl.outline_modulate = Color(0.0, 0.0, 0.0, 0.95)
+	lbl.visible = true
 
-	# Anclar directamente a la cámara del jugador para que siempre sea legible sin importar la distancia ni desplazamientos
-	cam.add_child(lbl)
 	var side_off: float = -0.24 if is_player else 0.24
 	var jitter_y: float = randf_range(-0.03, 0.04)
 	var start_local := Vector3(side_off, 0.16 + jitter_y, -1.20)
@@ -1959,7 +1983,8 @@ func _spawn_bp_delta_popup(delta_bp: float, custom_tag: String = "") -> void:
 	tw.tween_property(lbl, "position:y", start_local.y + 0.16, 1.15).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
 	tw.tween_property(lbl, "modulate:a", 0.0, 1.15).set_delay(0.30)
 	tw.tween_property(lbl, "outline_modulate:a", 0.0, 1.15).set_delay(0.30)
-	tw.chain().tween_callback(lbl.queue_free)
+	tw.chain().tween_callback(_hide_bp_delta_popup)
+	_bp_delta_popup_tween = tw
 
 
 func _get_furia_bp_multiplier() -> float:
@@ -4379,6 +4404,34 @@ func is_vulnerable_defenseless() -> bool:
 	)
 
 
+## Pure: aplica Air Brake / meta stale al abrir la cúpula tras melee chase.
+static func resolve_chase_dome_bonuses(
+	recovered: bool,
+	live_vuln: bool,
+	has_stale_meta: bool,
+	stale_meta_value: bool,
+	bonus_hits: int,
+	dmg_mult: float
+) -> Dictionary:
+	var out_hits: int = bonus_hits
+	var out_dmg: float = dmg_mult
+	var out_vuln: bool = live_vuln
+	var clear_meta: bool = false
+	if recovered:
+		out_hits = 0
+		out_dmg = 1.0
+		clear_meta = has_stale_meta
+	elif has_stale_meta:
+		out_vuln = out_vuln or stale_meta_value
+		clear_meta = true
+	return {
+		"bonus_hits": out_hits,
+		"dmg_mult": out_dmg,
+		"defenseless": out_vuln,
+		"clear_meta": clear_meta
+	}
+
+
 func enter_airborne_launched(atk_bp: float, strike_factor: float = 1.0, air_drag: float = 24.0) -> void:
 	if is_match_over:
 		return
@@ -5004,14 +5057,29 @@ func _start_melee_bullet_time(opponent: Node3D) -> void:
 	is_in_bullet_time = true
 	if opponent.has_method("set"):
 		opponent.set("is_in_bullet_time", true)
-	var allowed_hits: int = calculate_melee_attack_count(self, opponent) + pending_followup_bonus_hits
+	var bonus_hits: int = pending_followup_bonus_hits
 	var fu_dmg_mult: float = pending_followup_damage_mult
 	pending_ambush_bonus_hits = 0
 	pending_followup_bonus_hits = 0
 	pending_followup_damage_mult = 1.0
 	is_ambush_dash = false
+
+	# Live recovery wins over stale Follow-Up snapshot (Air Brake mid-chase).
+	var live_vuln: bool = bool(opponent.get("is_defenseless_crash"))
+	if opponent.has_method("is_vulnerable_defenseless"):
+		live_vuln = live_vuln or bool(opponent.is_vulnerable_defenseless())
+	var recovered: bool = String(opponent.get("airborne_recovery_state")) == "RECOVERED"
+	var has_meta_fd: bool = opponent.has_meta("followup_melee_defenseless")
+	var meta_fd: bool = bool(opponent.get_meta("followup_melee_defenseless")) if has_meta_fd else false
+	var chase_res: Dictionary = resolve_chase_dome_bonuses(recovered, live_vuln, has_meta_fd, meta_fd, bonus_hits, fu_dmg_mult)
+	bonus_hits = int(chase_res.get("bonus_hits", 0))
+	fu_dmg_mult = float(chase_res.get("dmg_mult", 1.0))
+	live_vuln = bool(chase_res.get("defenseless", false))
+	if bool(chase_res.get("clear_meta", false)) and has_meta_fd:
+		opponent.remove_meta("followup_melee_defenseless")
+
+	var allowed_hits: int = calculate_melee_attack_count(self, opponent) + bonus_hits
 	var duration: float = float(allowed_hits) * 1.35 + 0.80
-	print("[CharacterInstance] ¡Iniciando Melee Secuencial! Golpes permitidos: %d | Duración: %.2fs" % [allowed_hits, duration])
 
 	# 0. Alinear milimétricamente a distancia cuerpo a cuerpo y frenar inercia
 	velocity = Vector3.ZERO
@@ -5059,13 +5127,7 @@ func _start_melee_bullet_time(opponent: Node3D) -> void:
 	if target_scene_dome:
 		target_scene_dome.add_child(active_target_dome)
 	active_target_dome.set("attacker_damage_mult", fu_dmg_mult)
-	var def_vuln_melee: bool = bool(opponent.get("is_defenseless_crash"))
-	if opponent.has_method("is_vulnerable_defenseless"):
-		def_vuln_melee = def_vuln_melee or bool(opponent.is_vulnerable_defenseless())
-	if opponent.has_meta("followup_melee_defenseless"):
-		def_vuln_melee = def_vuln_melee or bool(opponent.get_meta("followup_melee_defenseless"))
-		opponent.remove_meta("followup_melee_defenseless")
-	active_target_dome.set("defender_is_defenseless", def_vuln_melee)
+	active_target_dome.set("defender_is_defenseless", live_vuln)
 	active_target_dome.setup(self, opponent, duration, allowed_hits)
 	active_target_dome.bullet_time_completed.connect(_on_bullet_time_completed.bind(opponent))
 	active_target_dome.finisher_triggered.connect(_on_bullet_time_finisher.bind(opponent))
@@ -5252,6 +5314,7 @@ func apply_meteor_crater_setup(victim: Node3D, crater_pos: Vector3) -> void:
 		var dd_c: DramaticDirector = DramaticDirector.get_active(get_tree())
 		if dd_c:
 			dd_c.spawn_persistent_crater(ground_pt + Vector3(0.0, 0.04, 0.0), 1.35, true)
+		ZenkaiVFXManager.spawn_zenkai_crater_decal(get_tree(), ground_pt + Vector3(0.0, 0.05, 0.0), 3.1, Color(0.78, 0.46, 0.18, 0.90))
 		var adm_c: ArenaDestructionManager = ArenaDestructionManager.get_active(get_tree())
 		if adm_c:
 			adm_c.apply_floor_seismic_impact(ground_pt, victim, self, 28.0)

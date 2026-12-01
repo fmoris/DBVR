@@ -13,6 +13,7 @@ extends Node3D
 
 # --- Elementos de la Interfaz Canónica de Dragon Ball (Micro-HUD Scouter Zenkai) ---
 const ZENKAI_UI_DIR: String = "res://assets/ui_zenkai/"
+const HexPortraitUtil = preload("res://scripts/hex_portrait_util.gd")
 var _ui_tex_cache: Dictionary = {}
 
 var scouter_panel: Panel = null
@@ -293,27 +294,7 @@ func _get_ui_tex(fn: String) -> Texture2D:
 
 
 static func resolve_hex_portrait_path(char_name: String, form_name: String = "") -> String:
-	var c_up: String = char_name.to_upper()
-	var f_up: String = form_name.to_upper()
-	if "VEGETA" in c_up:
-		if "EGO" in f_up or "UE" in f_up:
-			return ZENKAI_UI_DIR + "hex_vegeta_ue.png"
-		if "SSB" in f_up or "BLUE" in f_up:
-			return ZENKAI_UI_DIR + "hex_vegeta_ssb.png"
-		if "SUPER" in f_up or "SSJ2" in f_up or "2" in f_up:
-			return ZENKAI_UI_DIR + "hex_vegeta_super.png"
-		if "SSJ" in f_up:
-			return ZENKAI_UI_DIR + "hex_vegeta_ssj.png"
-		return ZENKAI_UI_DIR + "hex_vegeta_base.png"
-	if "SSB" in f_up or "BLUE" in f_up:
-		return ZENKAI_UI_DIR + "hex_goku_ssb.png"
-	if "SSJ3" in f_up or "3" in f_up:
-		return ZENKAI_UI_DIR + "hex_goku_ssj3.png"
-	if "SSG" in f_up or "GOD" in f_up:
-		return ZENKAI_UI_DIR + "hex_goku_ssg.png"
-	if "SSJ" in f_up:
-		return ZENKAI_UI_DIR + "hex_goku_ssj.png"
-	return ZENKAI_UI_DIR + "hex_goku_base.png"
+	return HexPortraitUtil.resolve_path(char_name, form_name)
 
 
 # -----------------------------------------------------------------
@@ -1224,7 +1205,12 @@ func _update_dbz_hud_elements(delta: float) -> void:
 		elif has_override:
 			_apply_pill_appearance(_status_override_text, _status_override_color, _status_override_color)
 		elif show_approach:
-			_apply_pill_appearance("⚔️ ACERCAMIENTO MELEE: %d%%" % app_pct, Color(1.0, 0.72, 0.22), Color(1.0, 0.65, 0.15, 0.92))
+			if app_pct >= 100:
+				_apply_pill_appearance("⚔️ ¡MELEE INMINENTE!", Color(1.0, 0.22, 0.12), Color(1.0, 0.16, 0.08, 0.98))
+			elif app_pct >= 80:
+				_apply_pill_appearance("⚔️ ¡ACERCAMIENTO CRÍTICO: %d%%!" % app_pct, Color(1.0, 0.38, 0.10), Color(1.0, 0.28, 0.08, 0.96))
+			else:
+				_apply_pill_appearance("⚔️ ACERCAMIENTO MELEE: %d%%" % app_pct, Color(1.0, 0.72, 0.22), Color(1.0, 0.65, 0.15, 0.92))
 		elif state_changed:
 			_apply_pill_appearance("", Color.WHITE, Color.WHITE)
 

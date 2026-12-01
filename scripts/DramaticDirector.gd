@@ -469,6 +469,8 @@ func _update_levitating_rocks(_real_delta: float) -> void:
 
 ## Muestra un banner diegético anclado a la cámara sin mover el visor
 func show_camera_banner(text_val: String, color: Color, duration_sec: float) -> void:
+	if duration_sec <= 0.40 and HybridCombatController.is_sequence_prompt_locked(_player_char):
+		return
 	if not _banner_label or not is_instance_valid(_banner_label):
 		_build_camera_overlays()
 	if _banner_label and is_instance_valid(_banner_label):

@@ -3,6 +3,10 @@ class_name StartupChangelogModal
 
 ## Ventana modal diegética 3D al inicio del juego con los últimos cambios aplicados.
 ## Pausa el árbol de escena hasta que el jugador la cierra con Trigger / A / B, iniciando el combate.
+## BUILD_ID debe cambiarse en cada APK para verificar que los lentes corren la compilación nueva.
+
+const BUILD_ID: String = "MELEE-OVERHAUL-2026-11-30c"
+const BUILD_BRANCH: String = "fix/melee-stability-p0"
 
 var viewport: SubViewport = null
 var panel_mesh: MeshInstance3D = null
@@ -50,7 +54,7 @@ func setup(cam: Camera3D, l_ctrl: XRController3D, r_ctrl: XRController3D) -> voi
 
 func _build_ui() -> void:
 	viewport = SubViewport.new()
-	viewport.size = Vector2i(960, 660)
+	viewport.size = Vector2i(960, 720)
 	viewport.transparent_bg = true
 	viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
 	add_child(viewport)
@@ -75,14 +79,14 @@ func _build_ui() -> void:
 
 	var vbox := VBoxContainer.new()
 	vbox.set_anchors_preset(Control.PRESET_FULL_RECT)
-	vbox.add_theme_constant_override("separation", 14)
+	vbox.add_theme_constant_override("separation", 12)
 	bg.add_child(vbox)
 
 	var title := Label.new()
-	title.text = "⚡ DBZVR · ÚLTIMOS CAMBIOS APLICADOS ⚡"
+	title.text = "DBZVR · CHANGELOG DE BUILD"
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	var t_set := LabelSettings.new()
-	t_set.font_size = 32
+	t_set.font_size = 30
 	t_set.font_color = Color(1.0, 0.86, 0.2)
 	t_set.outline_size = 4
 	t_set.outline_color = Color(0.0, 0.0, 0.0, 0.9)
@@ -90,27 +94,41 @@ func _build_ui() -> void:
 	vbox.add_child(title)
 
 	var subtitle := Label.new()
-	subtitle.text = "Rama: feature/chain-sequences-and-beam-clash · Fase 1 (Secuencias Ki & Beam Clash)"
+	subtitle.text = "BUILD %s  ·  %s" % [BUILD_ID, BUILD_BRANCH]
 	subtitle.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	var s_set := LabelSettings.new()
-	s_set.font_size = 18
+	s_set.font_size = 17
 	s_set.font_color = Color(0.25, 0.92, 1.0)
 	subtitle.label_settings = s_set
 	vbox.add_child(subtitle)
 
+	var hint := Label.new()
+	hint.text = "Si NO ves este ID en Quest, no es la última APK."
+	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	var h_set := LabelSettings.new()
+	h_set.font_size = 16
+	h_set.font_color = Color(1.0, 0.45, 0.35)
+	hint.label_settings = h_set
+	vbox.add_child(hint)
+
 	var body := RichTextLabel.new()
 	body.bbcode_enabled = true
 	body.fit_content = false
+	body.scroll_active = true
 	body.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	body.add_theme_font_size_override("normal_font_size", 21)
-	body.add_theme_font_size_override("bold_font_size", 21)
+	body.add_theme_font_size_override("normal_font_size", 19)
+	body.add_theme_font_size_override("bold_font_size", 19)
 	body.text = (
 		"[color=#eaf4ff]"
-		+ "• [b][color=#ffd43b]Cadenas por Ki (chain_depth):[/color][/b] cada eslabón suma +35% costo de Ki (x1.0 → x1.35 → x1.70).\n\n"
-		+ "• [b][color=#ffd43b]Meteor Chase Aéreo (12 Ki × escala):[/color][/b] tras lanzar al rival en Melee, lanza un puñetazo al frente durante los 4.0 s de Follow-Up para abrir otra Cúpula Melee aérea.\n\n"
-		+ "• [b][color=#00e5ff]Persecución Post-Super (3.0 s · mín. 15 Ki):[/color][/b] al impactar un Súper sin K.O., puedes encadenar Ki Blasts sobre el humo o un Meteor Chase.\n\n"
-		+ "• [b][color=#ff6b6b]Onda Expansiva (22 Ki · Botón B / Y):[/color][/b] corta la cadena aérea/post-super del rival.\n\n"
-		+ "• [b][color=#c75bff]Beam Clash Anime:[/color][/b] la IA ya NO lanza Ki Blasts durante el choque; el haz avanza hasta 0.0 / 1.0 e impacta al instante si alguien llega a 0 Ki o desiste (0.40 s)."
+		+ "[b][color=#ffd43b]Melee Overhaul (Squad 1A)[/color][/b]\n\n"
+		+ "• [b]Hitstop[/b]: ya no pisa Bullet-Time de Follow-Up; timers de defensa/transición en real_dt.\n"
+		+ "• [b]Parry mid-combo[/b]: cobra el Ki reservado de todas las notas (no Ki gratis).\n"
+		+ "• [b]Air Brake mid-chase[/b]: meta defenseless stale se limpia si RECOVERED.\n"
+		+ "• [b]VFX por tier[/b]: light / cargado+humo / V3 / martillo explosión; transición = melee_swing (no block_perfect).\n"
+		+ "• [b]Fist Flurry IA[/b]: punches sintéticos escalados por BP; Meteor crater_decal; Goku/Vegeta copy.\n"
+		+ "• [b]Balance[/b]: momentum dome Ki 18→12; gates Flurry/Sonic en ki_economy.\n"
+		+ "• [b]HUD[/b]: Approach Bar 80%/100%; prompts bloqueados en secuencias; barra Ki muestra reserva.\n\n"
+		+ "[color=#8ad4ff]Cierra con Trigger / A / B (o Space en desktop).[/color]"
 		+ "[/color]"
 	)
 	vbox.add_child(body)
@@ -129,17 +147,17 @@ func _build_ui() -> void:
 	vbox.add_child(btn_panel)
 
 	var btn_lbl := Label.new()
-	btn_lbl.text = "▶ PULSA TRIGGER / A / B PARA CERRAR E INICIAR COMBATE"
+	btn_lbl.text = "PULSA TRIGGER / A / B PARA CERRAR E INICIAR"
 	btn_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	var b_set := LabelSettings.new()
-	b_set.font_size = 24
+	b_set.font_size = 22
 	b_set.font_color = Color(1.0, 1.0, 1.0)
 	btn_lbl.label_settings = b_set
 	btn_panel.add_child(btn_lbl)
 
 	panel_mesh = MeshInstance3D.new()
 	var quad := QuadMesh.new()
-	quad.size = Vector2(1.42, 0.98)
+	quad.size = Vector2(1.48, 1.10)
 	panel_mesh.mesh = quad
 
 	var mat := StandardMaterial3D.new()
