@@ -497,6 +497,10 @@ func _on_enemy_transformation_alert(form_name: String) -> void:
 
 
 func _poll_combat_alerts(delta: float) -> void:
+	if player_instance and is_instance_valid(player_instance) and HybridCombatController.is_sequence_prompt_locked(player_instance):
+		if alert_banner_root and alert_banner_root.visible:
+			alert_banner_root.visible = false
+			_alert_timer = 0.0
 	if player_instance and is_instance_valid(player_instance):
 		var z_now: bool = (player_instance.get("is_in_zenkai_state") == true)
 		var z_comeback: bool = (player_instance.get("is_comeback_zenkai") == true) or String(player_instance.get("zenkai_source")) == "comeback"
@@ -557,6 +561,10 @@ func _poll_combat_alerts(delta: float) -> void:
 
 func show_scouter_alert(title: String, subtitle: String = "", alert_color: Color = Color(1.0, 0.85, 0.15), duration: float = 2.4) -> void:
 	if not alert_banner_root:
+		return
+	if player_instance and is_instance_valid(player_instance) and HybridCombatController.is_sequence_prompt_locked(player_instance):
+		alert_banner_root.visible = false
+		_alert_timer = 0.0
 		return
 	_alert_color = alert_color
 	_alert_duration = maxf(0.8, duration)

@@ -6,7 +6,9 @@ class_name MeleeHudPreview
 ## elementos [FIJO] al combate y seguimiento suave de [CABEZA].
 
 enum HudAlt {
+	## Deprecated. Production path coerces this selection to ANIME_CINEMA.
 	TACTICAL_FLANKS = 0,
+	## Deprecated. Production path coerces this selection to ANIME_CINEMA.
 	SCOUTER_DUAL_ARC = 1,
 	ANIME_CINEMA = 2
 }
@@ -708,7 +710,10 @@ func _style_button_active(btn: Button, is_on: bool, active_col: Color) -> void:
 
 
 func _select_alternative(idx: int) -> void:
-	_active_alt = clampi(idx, 0, _alt_world_roots.size() - 1)
+	# Production HUD is ANIME_CINEMA only. TACTICAL_FLANKS / SCOUTER_DUAL_ARC stay in the enum but coerce here.
+	if idx != HudAlt.ANIME_CINEMA:
+		idx = HudAlt.ANIME_CINEMA
+	_active_alt = HudAlt.ANIME_CINEMA if _alt_world_roots.is_empty() else clampi(idx, 0, _alt_world_roots.size() - 1)
 	for i in range(_alt_world_roots.size()):
 		_alt_world_roots[i].visible = (i == _active_alt)
 		_alt_head_roots[i].visible = (i == _active_alt)

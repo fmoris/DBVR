@@ -42,6 +42,7 @@ var _burst_hits: int = 0
 var _burst_hop_timer: float = 0.0
 var _clash_punch_cd_l: float = 0.0
 var _clash_punch_cd_r: float = 0.0
+var _ai_clash_punch_cd: float = 0.0
 var _clash_punch_count: int = 0
 var _stick_debounce: float = 0.0
 var _crater_target_pos: Vector3 = Vector3.ZERO
@@ -96,7 +97,8 @@ static func evaluate_lore_event_trigger(ctx: Dictionary) -> int:
 		return LoreEventType.NONE
 
 	if src == "fist_clash":
-		if last_ev != LoreEventType.FIST_FLURRY_CLASH and atk_ki >= 16.0 and def_ki >= 16.0 and bp_ratio >= 0.70 and bp_ratio <= 1.43:
+		var flurry_req: float = float(cfg.melee_flurry_min_ki) if cfg.get("melee_flurry_min_ki") != null else 16.0
+		if last_ev != LoreEventType.FIST_FLURRY_CLASH and atk_ki >= flurry_req and def_ki >= flurry_req and bp_ratio >= 0.70 and bp_ratio <= 1.43:
 			return LoreEventType.FIST_FLURRY_CLASH
 		return LoreEventType.NONE
 
@@ -116,7 +118,8 @@ static func evaluate_lore_event_trigger(ctx: Dictionary) -> int:
 		var charged_hits: int = int(ctx.get("charged_hits", 0))
 		var min_hits_req: int = maxi(3, ceili(float(max_hits) * 0.65))
 		var sonic_merit: bool = (sonic_hits >= 3) or (sonic_hits >= 2 and (charged_hits >= 1 or is_furia_or_trans))
-		if last_ev != LoreEventType.SONIC_Z_BURST and hits_landed >= min_hits_req and sonic_merit and atk_ki >= 18.0:
+		var sonic_req: float = float(cfg.melee_sonic_burst_entry_ki) if cfg.get("melee_sonic_burst_entry_ki") != null else 18.0
+		if last_ev != LoreEventType.SONIC_Z_BURST and hits_landed >= min_hits_req and sonic_merit and atk_ki >= sonic_req:
 			return LoreEventType.SONIC_Z_BURST
 		return LoreEventType.NONE
 
@@ -124,10 +127,12 @@ static func evaluate_lore_event_trigger(ctx: Dictionary) -> int:
 
 
 ## Actualización pura de la barra de tira y afloja para Choque Frenético de Puños
-static func compute_fist_clash_step(current_progress: float, player_punches: int, bp_ratio: float, delta: float) -> float:
+static func compute_fist_clash_step(current_progress: float, player_punches: int, bp_ratio: float, delta: float, ai_punches: int = 0) -> float:
 	var bp_scale: float = clampf(sqrt(maxf(bp_ratio, 0.1)), 0.70, 1.45)
 	var player_push: float = float(maxi(player_punches, 0)) * 0.085 * bp_scale
-	var enemy_pull: float = (0.28 / bp_scale) * maxf(delta, 0.0)
+	var enemy_pull: float = float(maxi(ai_punches, 0)) * 0.085 / bp_scale
+	# Residual passive tug so the bar still drifts when the AI is not punching.
+	enemy_pull += (0.28 / bp_scale) * maxf(delta, 0.0) * 0.08
 	return clampf(current_progress + player_push - enemy_pull, 0.0, 1.0)
 
 
@@ -285,6 +290,7 @@ func start_event(event_type: int, p_dome: Node3D, p_attacker: Node3D, p_defender
 	_burst_hits = 0
 	_clash_punch_cd_l = 0.0
 	_clash_punch_cd_r = 0.0
+	_ai_clash_punch_cd = 0.14
 	_clash_punch_count = 0
 	_stick_debounce = 0.0
 	_vanish_hop_grace = 0.0
@@ -330,7 +336,12 @@ func start_event(event_type: int, p_dome: Node3D, p_attacker: Node3D, p_defender
 			_event_timer = 0.95
 			_substep = 0
 			var ms_cost: int = int(cfg_ev.melee_meteor_chase_cost) if cfg_ev.get("melee_meteor_chase_cost") != null else 8
-			_base_title_txt = "🌌 ¡CAÍDA DEL METEORO!"
+			var meteor_name: String = "Meteor Combination"
+			if _attacker and is_instance_valid(_attacker):
+				var atk_cd: Variant = _attacker.get("character_data")
+				if atk_cd != null and atk_cd.get("character_name") != null and "vegeta" in String(atk_cd.get("character_name")).to_lower():
+					meteor_name = "Final Impact"
+			_base_title_txt = "🌌 ¡%s!" % meteor_name.to_upper()
 			title_txt = "%s (%.1fs)" % [_base_title_txt, _event_timer]
 			_meteor_smash_positions = compute_meteor_smash_positions(_crater_target_pos, axis, gy)
 			_crater_target_pos = _meteor_smash_positions["crater_ground_pos"]
@@ -347,9 +358,9 @@ func start_event(event_type: int, p_dome: Node3D, p_attacker: Node3D, p_defender
 				_title_label.modulate = Color(0.95, 0.35, 1.0)
 			if _prompt_label:
 				if bool(_attacker.get("is_player")):
-					_prompt_label.text = "¡PERSECUCIÓN AÉREA! Puño cerrado (G+T) arriba o Stick ↑ (%d Ki)" % ms_cost
+					_prompt_label.text = "¡%s! Puño cerrado (G+T) arriba o Stick ↑ (%d Ki)" % [meteor_name, ms_cost]
 				else:
-					_prompt_label.text = "⚠️ ¡EL RIVAL TE LANZÓ AL CIELO! Prepárate para frenar..."
+					_prompt_label.text = "⚠️ ¡%s! El rival te lanzó al cielo. Prepárate para frenar..." % meteor_name
 
 		LoreEventType.Z_VANISH_WAR:
 			_vanish_hop = 1
@@ -548,7 +559,7 @@ func inject_virtual_clash_punch() -> void:
 		return
 	_clash_punch_count += 1
 	var bp_r: float = _get_player_bp_ratio()
-	_tug_progress = compute_fist_clash_step(_tug_progress, 1, bp_r, 0.0)
+	_tug_progress = compute_fist_clash_step(_tug_progress, 1, bp_r, 0.0, 0)
 	_update_tug_bar_visual()
 	if _event_orb and is_instance_valid(_event_orb) and _dome and _dome.has_method("_spawn_hit_spark"):
 		_dome._spawn_hit_spark(_event_orb.global_position)
@@ -625,7 +636,31 @@ func _process_fist_clash(delta: float, l_ctrl: XRController3D, r_ctrl: XRControl
 		bp_r /= 1.15
 	if passive_tag.is_empty() and p_drain < fc_drain - 0.01:
 		passive_tag = " | ⚡ ESPÍRITU -30% KI"
-	_tug_progress = compute_fist_clash_step(_tug_progress, p_punches, bp_r, delta)
+
+	_ai_clash_punch_cd = maxf(_ai_clash_punch_cd - delta, 0.0)
+	var ai_punches: int = 0
+	if _ai_clash_punch_cd <= 0.0:
+		ai_punches = 1
+		var enemy_bp_scale: float = clampf(sqrt(1.0 / maxf(bp_r, 0.1)), 0.70, 1.45)
+		_ai_clash_punch_cd = 0.14 / enemy_bp_scale
+		_clash_punch_count += 1
+		var ai_spark_pos: Vector3 = _event_orb.global_position if (_event_orb and is_instance_valid(_event_orb)) else global_position
+		if _dome and _dome.has_method("_spawn_hit_spark"):
+			_dome._spawn_hit_spark(ai_spark_pos, "SUAVE")
+		elif is_inside_tree() and get_tree():
+			ZenkaiVFXManager.spawn_zenkai_impact_flash(get_tree(), ai_spark_pos, Color(1.0, 0.90, 0.55, 1.0), 0.55)
+		if _player_char and is_instance_valid(_player_char) and _player_char.get("procedural_animator"):
+			_player_char.procedural_animator.trigger_melee_strike(_clash_punch_count % 4)
+		if _dome and _dome.has_method("_pulse_player_both_hands"):
+			_dome._pulse_player_both_hands(140.0, 0.55, 0.04)
+		if _dome:
+			var ap_ai: AudioStreamPlayer3D = _dome.get("audio_player") as AudioStreamPlayer3D
+			if ap_ai:
+				ap_ai.global_position = ai_spark_pos
+				ap_ai.pitch_scale = clampf(0.92 + minf(float(_clash_punch_count) * 0.012, 0.18), 0.88, 1.35)
+				AudioActionManager.play_action("common.melee_hit_light", ap_ai)
+
+	_tug_progress = compute_fist_clash_step(_tug_progress, p_punches, bp_r, delta, ai_punches)
 	_update_tug_bar_visual()
 	_sync_event_orb_world_pos()
 
@@ -979,6 +1014,13 @@ func _process_z_vanish_war(_delta: float, l_ctrl: XRController3D, r_ctrl: XRCont
 		_finish_event({ "action": "launch", "victim": reactor })
 
 
+func _spawn_guard_break_crack(pos: Vector3) -> void:
+	if not is_inside_tree() or not get_tree():
+		return
+	ZenkaiVFXManager.spawn_zenkai_explosion(get_tree(), pos, 1, Color(1.0, 0.48, 0.12, 0.95), false)
+	ZenkaiVFXManager.spawn_zenkai_impact_flash(get_tree(), pos, Color(1.0, 0.72, 0.28, 1.0), 0.92)
+
+
 func _process_guard_break(_delta: float, l_ctrl: XRController3D, r_ctrl: XRController3D, l_vel: Vector3, r_vel: Vector3, l_closed: bool, r_closed: bool, l_grip: bool, r_grip: bool, stick_l: Vector2, stick_r: Vector2) -> void:
 	var atk_is_player: bool = bool(_attacker.get("is_player"))
 	var orb_pos: Vector3 = _event_orb.global_position if _event_orb else global_position
@@ -993,6 +1035,7 @@ func _process_guard_break(_delta: float, l_ctrl: XRController3D, r_ctrl: XRContr
 		if l_hit or r_hit:
 			_play_event_sfx("common.melee_hit_heavy", 0.92)
 			_pulse_player_haptics(230.0, 1.0, 0.20)
+			_spawn_guard_break_crack(orb_pos)
 			if _dome and _dome.has_method("_spawn_parry_shockwave"):
 				_dome._spawn_parry_shockwave(orb_pos)
 			if _defender and is_instance_valid(_defender):
@@ -1059,8 +1102,9 @@ func _process_guard_break(_delta: float, l_ctrl: XRController3D, r_ctrl: XRContr
 		if not atk_is_player and _defender:
 			_play_event_sfx("common.melee_hit_heavy", 0.88)
 			_pulse_player_haptics(235.0, 1.0, 0.22)
+			_spawn_guard_break_crack(orb_pos)
 			if _dome and _dome.has_method("_spawn_hit_spark"):
-				_dome._spawn_hit_spark(orb_pos)
+				_dome._spawn_hit_spark(orb_pos, "V3")
 			_defender.set("is_guard_broken", true)
 			_defender.set("guard_break_timer", 1.2)
 			if _defender.has_method("take_hit"):
