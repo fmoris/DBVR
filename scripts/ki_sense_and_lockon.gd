@@ -9,6 +9,7 @@ extends Node3D
 ##    fija al rival (is_target_locked = true), desplegando una retícula anime y habilitando el Melee Dash.
 
 signal target_locked_state_changed(is_locked: bool)
+signal power_scan_presented(readout: Dictionary)
 
 var camera: XRCamera3D = null
 var player_instance: Node3D = null
@@ -21,6 +22,12 @@ var gaze_charge_timer: float = 0.0
 const REQUIRED_GAZE_TIME: float = 1.3
 var lock_loss_timer: float = 0.0
 const LOCK_LOSS_TIMEOUT: float = 3.5
+const POINTER_PING_DURATION: float = 2.4
+
+var _was_ax_pressed: bool = false
+var _pointer_ping_timer: float = 0.0
+var _desktop_sim: Node = null
+var _last_scan_consumed_frame: int = -1
 
 # Componentes visuales
 var lockon_reticle_root: Node3D = null
@@ -68,7 +75,23 @@ func setup(p_cam: XRCamera3D, p_player: Node3D, p_opp: Node3D, p_left: XRControl
 	opponent_instance = p_opp
 	left_controller = p_left
 	right_controller = p_right
+	_resolve_desktop_sim()
 	_bind_combat_alerts()
+
+
+func _resolve_desktop_sim() -> void:
+	if _desktop_sim and is_instance_valid(_desktop_sim):
+		return
+	if not is_inside_tree():
+		return
+	var tree: SceneTree = get_tree()
+	if tree == null or tree.root == null:
+		return
+	_desktop_sim = tree.root.find_child("DesktopXRSimulator", true, false)
+
+
+func did_consume_ax_for_scan_this_frame() -> bool:
+	return _last_scan_consumed_frame == Engine.get_process_frames()
 
 
 func _setup_audio() -> void:
@@ -249,10 +272,16 @@ func _process(delta: float) -> void:
 
 	# 2. ACTUALIZAR BRÚJULA DE KI PERIFÉRICA (Ki Sense Pointer)
 	# Si el oponente está fuera del cono central (> 32 grados o detrás), proyectar puntero periférico
-	if angle_deg > 28.0 or dot_gaze < 0.2:
+	if _pointer_ping_timer > 0.0:
+		_pointer_ping_timer = maxf(_pointer_ping_timer - delta, 0.0)
+	var show_pointer: bool = (angle_deg > 28.0 or dot_gaze < 0.2 or _pointer_ping_timer > 0.0)
+	if show_pointer:
 		_update_peripheral_ki_pointer(cam_pos, opp_chest, dist_to_opp)
 	else:
 		ki_pointer_root.visible = false
+
+	# 2.5 Escaneo Saiyan / ping de flecha con ax_button (X izq / A der)
+	_process_ax_scan_input(cam_pos, opp_chest, dist_to_opp)
 
 	# 3. ALERTAS TÁCTICAS DE COMBATE Y BANNER PERIFÉRICO
 	_poll_combat_alerts(delta)
@@ -272,6 +301,7 @@ func _fmt_bp(n: int) -> String:
 
 
 func _get_comparative_bp_line() -> String:
+	# Conservado por compat tests / debug; el pointer periférico ya no lo muestra.
 	var p_bp: int = int(player_instance.current_np) if (player_instance and is_instance_valid(player_instance) and player_instance.get("current_np") != null) else 0
 	var e_bp: int = int(opponent_instance.current_np) if (opponent_instance and is_instance_valid(opponent_instance) and opponent_instance.get("current_np") != null) else 0
 	var p_mult: float = player_instance.get_transformation_multiplier() if (player_instance and is_instance_valid(player_instance) and player_instance.has_method("get_transformation_multiplier")) else 1.0
@@ -282,6 +312,76 @@ func _get_comparative_bp_line() -> String:
 	var status_tag: String = "VENTAJA" if diff >= 0 else "DESVENTAJA"
 	var sign_d: String = "+" if diff >= 0 else ""
 	return "TU BP: %s%s vs RIVAL: %s%s [%s %s%s]" % [_fmt_bp(p_bp), p_tag, _fmt_bp(e_bp), e_tag, status_tag, sign_d, _fmt_bp(diff)]
+
+
+func _ax_pressed_now() -> bool:
+	_resolve_desktop_sim()
+	var pressed: bool = false
+	if left_controller and is_instance_valid(left_controller):
+		pressed = pressed or XRInputUtil.button_pressed(left_controller, &"ax_button", _desktop_sim, left_controller)
+	if right_controller and is_instance_valid(right_controller):
+		pressed = pressed or XRInputUtil.button_pressed(right_controller, &"ax_button", _desktop_sim, left_controller)
+	return pressed
+
+
+func _is_sequence_prompt_locked() -> bool:
+	if player_instance == null or not is_instance_valid(player_instance):
+		return false
+	var hybrid: Node = get_tree().root.find_child("HybridCombatController", true, false) if get_tree() else null
+	if hybrid and hybrid.has_method("is_sequence_prompt_locked"):
+		return bool(hybrid.call("is_sequence_prompt_locked", player_instance))
+	return false
+
+
+func _process_ax_scan_input(cam_pos: Vector3, opp_chest: Vector3, dist_to_opp: float) -> void:
+	var ax_now: bool = _ax_pressed_now()
+	var just_ax: bool = ax_now and not _was_ax_pressed
+	_was_ax_pressed = ax_now
+	if not just_ax:
+		return
+	if player_instance and is_instance_valid(player_instance):
+		if bool(player_instance.get("is_in_bullet_time")) or bool(player_instance.get("is_in_beam_sequence")) or bool(player_instance.get("is_in_beam_clash")):
+			return
+	if _is_sequence_prompt_locked():
+		return
+	if is_target_locked:
+		present_power_scan()
+		_last_scan_consumed_frame = Engine.get_process_frames()
+	else:
+		_pointer_ping_timer = POINTER_PING_DURATION
+		_update_peripheral_ki_pointer(cam_pos, opp_chest, dist_to_opp)
+
+
+func present_power_scan() -> void:
+	if opponent_instance == null or not is_instance_valid(opponent_instance):
+		return
+	var e_name: String = "RIVAL"
+	var cdata: Variant = opponent_instance.get("character_data")
+	if cdata != null and "character_name" in cdata:
+		e_name = String(cdata.character_name)
+	var bp_i: int = int(opponent_instance.get("current_np")) if opponent_instance.get("current_np") != null else 0
+	var ki_f: float = float(opponent_instance.get("current_ki")) if opponent_instance.get("current_ki") != null else 0.0
+	var ki_max_f: float = 100.0
+	if opponent_instance.has_method("get_max_ki"):
+		ki_max_f = float(opponent_instance.get_max_ki())
+	elif cdata != null and "base_ki" in cdata:
+		ki_max_f = float(cdata.base_ki)
+	var mult: float = opponent_instance.get_transformation_multiplier() if opponent_instance.has_method("get_transformation_multiplier") else 1.0
+	var readout: Dictionary = {
+		"name": e_name,
+		"bp": bp_i,
+		"ki": int(roundf(ki_f)),
+		"ki_max": int(roundf(ki_max_f)),
+		"mult": mult
+	}
+	power_scan_presented.emit(readout)
+	var mult_tag: String = (" x%.1f" % mult) if mult > 1.01 else ""
+	show_scouter_alert(
+		"📡 LECTURA SAIYAN: %s" % e_name.to_upper(),
+		"BP %s%s · KI %d/%d" % [_fmt_bp(bp_i), mult_tag, int(roundf(ki_f)), int(roundf(ki_max_f))],
+		Color(0.35, 1.0, 0.65),
+		2.8
+	)
 
 
 func _show_reticle_charging(pos: Vector3, progress: float) -> void:
@@ -407,9 +507,9 @@ func _update_peripheral_ki_pointer(cam_pos: Vector3, opp_pos: Vector3, dist_m: f
 	var arrow_angle = atan2(screen_dir.y, screen_dir.x)
 	pointer_arrow_mesh.rotation = Vector3(0.0, 0.0, arrow_angle - PI * 0.5)
 
-	# Actualizar texto con la distancia de Ki y comparativa de BP
+	# Solo dirección + distancia (sin BP/KI del rival). Escaneo explícito vía present_power_scan.
 	var opp_name = opponent_instance.get("character_data").character_name if opponent_instance.get("character_data") else "RIVAL"
-	pointer_label.text = "⚡ KI DE %s: %.1fm ⚡\n%s" % [opp_name.to_upper(), dist_m, _get_comparative_bp_line()]
+	pointer_label.text = "⚡ KI DE %s: %.1fm ⚡" % [opp_name.to_upper(), dist_m]
 
 
 func _ensure_references() -> void:

@@ -1220,20 +1220,26 @@ func _process(_delta: float) -> bool:
 	var p_hex_m: StandardMaterial3D = dome.get("_player_hex_mat") as StandardMaterial3D
 	var e_hex_m: StandardMaterial3D = dome.get("_enemy_hex_mat") as StandardMaterial3D
 	assert(visor_anc != null and visor_anc.get_parent() == cam, "Visor anchor must be attached to player camera")
-	assert(flank_pips != null and flank_stamp != null and ki_bar_r != null, "Cine Anime HUD flanks and bottom Ki clash bar must exist")
-	assert(flank_pips.get_parent() == visor_anc and flank_stamp.get_parent() == visor_anc and ki_bar_r.get_parent() == visor_anc, "Flanks and lower Ki bar must stay fixed to melee_visor_anchor inside at-a-glance FOV")
+	assert(flank_pips != null and flank_stamp != null and ki_bar_r != null, "Cine Anime HUD flanks and bottom Ki bar stubs must exist")
+	assert(flank_pips.get_parent() == visor_anc and flank_stamp.get_parent() == visor_anc and ki_bar_r.get_parent() == visor_anc, "Flanks and lower Ki bar must stay fixed to melee_visor_anchor")
 	assert(flank_pips.visible == false and flank_stamp.visible == false, "Side flank columns must stay hidden (remaining lives on circles)")
+	assert(ki_bar_r.visible == false, "Melee Ki/hex HUD must stay fully hidden for immersion")
 	assert(dome.get("action_card_anchor") == null, "Legacy giant bottom-left action_card_anchor must be disabled/removed")
 	assert(hdr_obi != null, "Transient info_obi mesh must exist")
-	assert(p_hex_m != null and p_hex_m.albedo_texture != null, "Player hex portrait material must bind a texture")
-	assert(e_hex_m != null and e_hex_m.albedo_texture != null, "Enemy hex portrait material must bind a texture")
+	assert(p_hex_m != null, "Player hex portrait material stub must exist")
+	assert(e_hex_m != null, "Enemy hex material stub must still exist (hidden)")
+	var e_hex_node: MeshInstance3D = ki_bar_r.find_child("EnemyHexPortrait", true, false) as MeshInstance3D
+	var e_ki_fill: MeshInstance3D = dome.get("_enemy_ki_fill") as MeshInstance3D
+	assert(e_hex_node != null and e_hex_node.visible == false, "Enemy melee hex portrait must stay hidden")
+	assert(e_ki_fill != null and e_ki_fill.visible == false, "Enemy melee Ki fill must stay hidden")
 
 	var lockon_s: GDScript = load("res://scripts/ki_sense_and_lockon.gd") as GDScript
 	var lockon_t: Node = lockon_s.new() as Node
 	root.add_child(lockon_t)
 	assert(lockon_t.get("_tex_target_normal") != null and lockon_t.get("_tex_target_fight") != null, "KiSenseAndLockOn must load Zenkai target_normal and target_fight textures")
+	assert(lockon_t.has_signal("power_scan_presented"), "KiSenseAndLockOn must expose power_scan_presented for Saiyan scan HUD")
 
-	# --- 16. Left-hand Holographic VRHUD + Dynamic Hex Portraits & Zenkai Styling ---
+	# --- 16. Fixed screen-space player VRHUD (CanvasLayer) + Dynamic Hex Portraits ---
 	var hud_scene: PackedScene = load("res://vr_hud.tscn") as PackedScene
 	assert(hud_scene != null, "vr_hud.tscn must load cleanly")
 	var hud_t: Node3D = hud_scene.instantiate() as Node3D
@@ -1250,12 +1256,16 @@ func _process(_delta: float) -> bool:
 	hud_t.call("refresh_for_character_swap")
 	var p_hex_r: TextureRect = hud_t.get("_player_hex_rect") as TextureRect
 	var e_hex_r: TextureRect = hud_t.get("_enemy_hex_rect") as TextureRect
+	var ki_ring: TextureProgressBar = hud_t.get("_ki_ring") as TextureProgressBar
 	var t_icons: Array = hud_t.get("_threshold_icons") as Array
-	var hud_vp: SubViewport = hud_t.get("sub_viewport") as SubViewport
+	var screen_layer: CanvasLayer = hud_t.get("_screen_hud_layer") as CanvasLayer
+	var hud_mesh_n: MeshInstance3D = hud_t.get("hud_mesh") as MeshInstance3D
 	assert(p_hex_r != null and p_hex_r.texture != null, "vr_hud must bind player hex portrait texture")
-	assert(e_hex_r != null and e_hex_r.texture != null, "vr_hud must bind enemy hex portrait texture")
+	assert(e_hex_r == null, "vr_hud must not show permanent enemy hex portrait")
+	assert(ki_ring != null, "vr_hud must create player Ki ring around hex portrait")
 	assert(t_icons.size() == 4, "vr_hud must create 4 Zenkai threshold badge icons")
-	assert(hud_vp != null and hud_vp.size == Vector2i(780, 480), "vr_hud SubViewport must be 780x480 for crisp square hex pixels")
+	assert(screen_layer != null, "vr_hud must mount player HUD on a CanvasLayer (fixed screen)")
+	assert(hud_mesh_n == null or hud_mesh_n.visible == false, "3D HUDMesh/arm HUD must stay hidden")
 	var first_tr: Resource = p_mock.character_data.transformations[0]
 	p_mock.set("current_transformation", first_tr)
 	hud_t.call("_refresh_hex_portraits")

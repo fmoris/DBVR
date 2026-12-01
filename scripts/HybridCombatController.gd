@@ -1844,7 +1844,12 @@ func _process_transformations() -> void:
 		return
 
 	# Botón A (mando derecho) o X (mando izquierdo): Avanzar transformación SECUENCIALMENTE
+	# Si hay fijación activa, el edge de ax lo consume el escaneo Saiyan (KiSenseAndLockOn).
 	if just_pressed_ax:
+		if ki_lockon_system and is_instance_valid(ki_lockon_system) and bool(ki_lockon_system.get("is_target_locked")):
+			return
+		if ki_lockon_system and is_instance_valid(ki_lockon_system) and ki_lockon_system.has_method("did_consume_ax_for_scan_this_frame") and bool(ki_lockon_system.call("did_consume_ax_for_scan_this_frame")):
+			return
 		var current_trans = player.get("current_transformation")
 		var total_forms = player.character_data.transformations.size()
 		if total_forms > 0:
