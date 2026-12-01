@@ -873,6 +873,7 @@ func _process_single_ki_blast(controller: XRController3D, hand_side: int, delta:
 				else:
 					gesture_tree.set("ki_blast_charge_time_right", held_time)
 				gesture_tree._trigger_action(action_name)
+			CombatActionBus.emit_action(CombatActionBus.KI_BLAST, {"hand": hand_side, "charged": is_charged})
 
 			var recoil_amp = 0.95 if is_charged else 0.60
 			var recoil_time = 0.18 if is_charged else 0.08
@@ -1386,6 +1387,7 @@ func _process_super_powers(delta: float) -> void:
 				current_super_state = SuperPowerState.CHARGING
 				super_power_type = target_tech
 				super_charge_timer = 0.0
+				CombatActionBus.emit_action(CombatActionBus.SUPER_START, {"tech": target_tech})
 				VoiceCombatManager.notify_super_charge_started(target_tech)
 				super_phase1_anchor_z = (l_local_z if l_grip else r_local_z) if target_tech == "big_bang" else avg_local_z
 				if player and player.has_method("start_charging_super"):
@@ -2117,6 +2119,7 @@ func _execute_melee_punch(controller: XRController3D) -> void:
 		gesture_tree._cleanup_ki_blast_charge_sphere(1)
 		gesture_tree._hide_aim_reticle()
 		gesture_tree._trigger_action("melee_attack")
+	CombatActionBus.emit_action(CombatActionBus.PUNCH, {"hand": "left" if controller == left_controller else "right"})
 	_pulse_haptic(controller, 180.0, 0.90, 0.18)
 
 
@@ -2130,6 +2133,7 @@ func _process_hud_toggle(delta: float) -> void:
 		menu_toggle_cooldown -= delta
 	elif _ctrl_pressed(left_controller, &"menu_button"):
 		menu_toggle_cooldown = 0.45
+		CombatActionBus.emit_action(CombatActionBus.MENU)
 		if not in_game_menu or not is_instance_valid(in_game_menu):
 			_find_xr_nodes()
 		if in_game_menu and is_instance_valid(in_game_menu):
@@ -2206,6 +2210,7 @@ func _process_grid_step_movement(delta: float) -> void:
 		if (l_g_tp or r_g_tp) and stick_len >= 0.60 and player and player.has_method("execute_shunkan_ido_flank"):
 			if player.execute_shunkan_ido_flank():
 				step_cooldown = 0.45
+				CombatActionBus.emit_action(CombatActionBus.TELEPORT)
 				_pulse_haptic(left_controller, 180.0, 0.85, 0.14)
 				_pulse_haptic(right_controller, 180.0, 0.85, 0.14)
 				return
@@ -2506,6 +2511,7 @@ func _process_determination(delta: float) -> void:
 		if determination_timer >= 2.8:
 			is_charging_determination = false
 			determination_timer = 0.0
+			CombatActionBus.emit_action(CombatActionBus.DETERMINATION)
 			if player.has_method("complete_moment_of_determination"):
 				player.complete_moment_of_determination()
 	elif is_charging_determination:
@@ -2556,6 +2562,7 @@ func _set_player_blocking(blocking: bool) -> void:
 	if player and player.get("is_blocking") != blocking:
 		player.set("is_blocking", blocking)
 		if blocking:
+			CombatActionBus.emit_action(CombatActionBus.GUARD)
 			if gesture_tree and gesture_tree.has_signal("gesture_logged"):
 				gesture_tree.emit_signal("gesture_logged", "[GUARDIA CRUZADA] Postura defensiva activa (-85% daño a BP).", "info")
 

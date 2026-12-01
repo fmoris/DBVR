@@ -22,6 +22,8 @@ Implementar y mantener el combate cuerpo a cuerpo en tiempo real, la Cúpula Mel
 - `godot-signal-architecture`
 
 ## Invariantes Críticas
+- Lecturas de botones/ejes XR en Hybrid/Dome/FollowUp/Lore **solo** vía `XRInputUtil` + `desktop_sim` (paridad PC/VR). Acciones de alto nivel emiten por `CombatActionBus` (sin netcode aún).
+- PC cúpula: `DesktopXRSimulator` + `MeleeTargetDome.inject_desktop_zone_strike` / `get_desktop_melee_context`. Numpad 8/5/4/6/1/3 = zonas; en ataque LMB=jab RMB=cargado ambos=martillo; en defensa LMB=Trigger RMB=Grip.
 - Toda cadena melee debe garantizar salida limpia (sin dejar al jugador o IA congelados en Bullet-Time o Cúpula; `Engine.time_scale = 1.0` en `_exit_tree` y `_finish_sequence`).
 - Cero alocaciones en `_process` / `_physics_process`.
 - Toda física multiplicada por `delta`.

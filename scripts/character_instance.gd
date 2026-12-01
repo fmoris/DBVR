@@ -3690,8 +3690,10 @@ func _process_player_arms_ik() -> void:
 
 	var left_ctrl: XRController3D = origin.get_node_or_null("LeftHand")
 	var right_ctrl: XRController3D = origin.get_node_or_null("RightHand")
+	var desktop_sim: Node = origin.get_node_or_null("DesktopXRSimulator")
+	var sim_active: bool = desktop_sim != null and is_instance_valid(desktop_sim) and bool(desktop_sim.get("sim_active"))
 
-	if left_ctrl and left_ctrl.get_is_active():
+	if left_ctrl and (sim_active or left_ctrl.get_is_active()):
 		var l_basis = left_ctrl.global_transform.basis
 		var l_wrist_pos = left_ctrl.global_position + l_basis * Vector3(0.0, -0.015, 0.065)
 		_solve_arm_ik(
@@ -3702,11 +3704,11 @@ func _process_player_arms_ik() -> void:
 			l_basis,
 			true
 		)
-		var l_trig = left_ctrl.get_float("trigger")
-		var l_grip = left_ctrl.get_float("grip")
+		var l_trig = XRInputUtil.axis_float(left_ctrl, &"trigger", desktop_sim, left_ctrl)
+		var l_grip = XRInputUtil.axis_float(left_ctrl, &"grip", desktop_sim, left_ctrl)
 		_apply_finger_curls_to_skeleton(skeleton, "Left", l_trig, l_grip)
 
-	if right_ctrl and right_ctrl.get_is_active():
+	if right_ctrl and (sim_active or right_ctrl.get_is_active()):
 		var r_basis = right_ctrl.global_transform.basis
 		var r_wrist_pos = right_ctrl.global_position + r_basis * Vector3(0.0, -0.015, 0.065)
 		_solve_arm_ik(
@@ -3717,8 +3719,8 @@ func _process_player_arms_ik() -> void:
 			r_basis,
 			false
 		)
-		var r_trig = right_ctrl.get_float("trigger")
-		var r_grip = right_ctrl.get_float("grip")
+		var r_trig = XRInputUtil.axis_float(right_ctrl, &"trigger", desktop_sim, left_ctrl)
+		var r_grip = XRInputUtil.axis_float(right_ctrl, &"grip", desktop_sim, left_ctrl)
 		_apply_finger_curls_to_skeleton(skeleton, "Right", r_trig, r_grip)
 
 

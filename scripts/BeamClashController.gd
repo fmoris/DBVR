@@ -48,6 +48,29 @@ var prev_l_grip: bool = false
 var prev_r_grip: bool = false
 var _prev_l_hand_pos: Vector3 = Vector3.ZERO
 var _prev_r_hand_pos: Vector3 = Vector3.ZERO
+var _cached_desktop_sim: Node = null
+var _cached_left_ctrl: XRController3D = null
+
+
+func _refresh_input_cache(origin: Node) -> void:
+	_cached_desktop_sim = null
+	_cached_left_ctrl = null
+	if origin == null or not is_instance_valid(origin):
+		return
+	_cached_left_ctrl = origin.get_node_or_null("LeftHand") as XRController3D
+	_cached_desktop_sim = origin.get_node_or_null("DesktopXRSimulator")
+
+
+func _ctrl_pressed(ctrl: XRController3D, action: StringName) -> bool:
+	return XRInputUtil.button_pressed(ctrl, action, _cached_desktop_sim, _cached_left_ctrl)
+
+
+func _ctrl_float(ctrl: XRController3D, action: StringName) -> float:
+	return XRInputUtil.axis_float(ctrl, action, _cached_desktop_sim, _cached_left_ctrl)
+
+
+func _ctrl_vec2(ctrl: XRController3D, action: StringName) -> Vector2:
+	return XRInputUtil.axis_vec2(ctrl, action, _cached_desktop_sim, _cached_left_ctrl)
 var _prev_l_vel: Vector3 = Vector3.ZERO
 var _prev_r_vel: Vector3 = Vector3.ZERO
 var _hand_track_init: bool = false
@@ -159,18 +182,21 @@ func _process_player_inputs(real_delta: float) -> void:
 	if not origin:
 		return
 
+	_refresh_input_cache(origin)
 	var cam = origin.get_node_or_null("XRCamera3D") as Camera3D
 	var l_ctrl = origin.get_node_or_null("LeftHand") as XRController3D
 	var r_ctrl = origin.get_node_or_null("RightHand") as XRController3D
+	var sim_active: bool = _cached_desktop_sim != null and is_instance_valid(_cached_desktop_sim) and bool(_cached_desktop_sim.get("sim_active"))
 
-	var l_trig = l_ctrl.get_float("trigger") > 0.60 or l_ctrl.is_button_pressed("trigger_click") if l_ctrl else false
-	var r_trig = r_ctrl.get_float("trigger") > 0.60 or r_ctrl.is_button_pressed("trigger_click") if r_ctrl else false
-	var l_grip = l_ctrl.get_float("grip") > 0.50 or l_ctrl.is_button_pressed("grip_click") if l_ctrl else false
-	var r_grip = r_ctrl.get_float("grip") > 0.50 or r_ctrl.is_button_pressed("grip_click") if r_ctrl else false
+	var l_trig = _ctrl_float(l_ctrl, &"trigger") > 0.60 or _ctrl_pressed(l_ctrl, &"trigger_click") if l_ctrl else false
+	var r_trig = _ctrl_float(r_ctrl, &"trigger") > 0.60 or _ctrl_pressed(r_ctrl, &"trigger_click") if r_ctrl else false
+	var l_grip = _ctrl_float(l_ctrl, &"grip") > 0.50 or _ctrl_pressed(l_ctrl, &"grip_click") if l_ctrl else false
+	var r_grip = _ctrl_float(r_ctrl, &"grip") > 0.50 or _ctrl_pressed(r_ctrl, &"grip_click") if r_ctrl else false
 
 	# 1. Mantener postura de Fase 2 (Grips sostenidos + manos proyectadas al frente)
 	var hands_extended: bool = true
-	if cam and l_ctrl and r_ctrl and l_ctrl.get_is_active() and r_ctrl.get_is_active():
+	var ctrls_live: bool = l_ctrl != null and r_ctrl != null and (sim_active or (l_ctrl.get_is_active() and r_ctrl.get_is_active()))
+	if cam and ctrls_live:
 		var cam_fwd: Vector3 = -cam.global_transform.basis.z.normalized()
 		var l_z: float = (l_ctrl.global_position - cam.global_position).dot(cam_fwd)
 		var r_z: float = (r_ctrl.global_position - cam.global_position).dot(cam_fwd)

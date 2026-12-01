@@ -15,6 +15,7 @@ var xr_origin_ref: Node3D = null
 var camera_ref: Camera3D = null
 var left_controller: XRController3D = null
 var right_controller: XRController3D = null
+var _desktop_sim: Node = null
 
 var sub_viewport: SubViewport = null
 var menu_mesh: MeshInstance3D = null
@@ -40,8 +41,29 @@ func setup_references(xr_origin: Node3D, camera: Camera3D, left_ctrl: XRControll
 	camera_ref = camera
 	left_controller = left_ctrl
 	right_controller = right_ctrl
+	_desktop_sim = xr_origin.get_node_or_null("DesktopXRSimulator") if xr_origin else null
 	if not is_inside_tree() and xr_origin_ref and is_instance_valid(xr_origin_ref) and xr_origin_ref.is_inside_tree():
 		xr_origin_ref.add_child(self)
+
+
+func _ctrl_pressed(ctrl: XRController3D, action: StringName) -> bool:
+	return XRInputUtil.button_pressed(ctrl, action, _desktop_sim, left_controller)
+
+
+func _ctrl_float(ctrl: XRController3D, action: StringName) -> float:
+	return XRInputUtil.axis_float(ctrl, action, _desktop_sim, left_controller)
+
+
+func _ctrl_vec2(ctrl: XRController3D, action: StringName) -> Vector2:
+	return XRInputUtil.axis_vec2(ctrl, action, _desktop_sim, left_controller)
+
+
+func _ctrl_live(ctrl: XRController3D) -> bool:
+	if not ctrl or not is_instance_valid(ctrl):
+		return false
+	if _desktop_sim and is_instance_valid(_desktop_sim) and bool(_desktop_sim.get("sim_active")):
+		return true
+	return ctrl.get_is_active()
 
 
 func _build_scouter_menu_ui() -> void:
@@ -264,11 +286,15 @@ func _process_analog_navigation() -> void:
 	if input_cooldown > 0.0:
 		return
 
+	# Refresh sim ref (spawned after menu setup on desktop)
+	if (not _desktop_sim or not is_instance_valid(_desktop_sim)) and xr_origin_ref:
+		_desktop_sim = xr_origin_ref.get_node_or_null("DesktopXRSimulator")
+
 	var joy_y: float = 0.0
-	if right_controller and right_controller.get_is_active():
-		joy_y = right_controller.get_vector2("primary").y
-	if abs(joy_y) < 0.3 and left_controller and left_controller.get_is_active():
-		joy_y = left_controller.get_vector2("primary").y
+	if _ctrl_live(right_controller):
+		joy_y = _ctrl_vec2(right_controller, &"primary").y
+	if abs(joy_y) < 0.3 and _ctrl_live(left_controller):
+		joy_y = _ctrl_vec2(left_controller, &"primary").y
 
 	if abs(joy_y) > 0.5:
 		if joy_y < -0.5: # Stick hacia abajo
@@ -317,11 +343,14 @@ func _update_selection_visuals() -> void:
 
 
 func _process_interactions() -> void:
+	if (not _desktop_sim or not is_instance_valid(_desktop_sim)) and xr_origin_ref:
+		_desktop_sim = xr_origin_ref.get_node_or_null("DesktopXRSimulator")
+
 	var trigger_pressed = false
-	if right_controller and right_controller.get_is_active():
-		trigger_pressed = right_controller.get_float("trigger") > 0.6 or right_controller.is_button_pressed("trigger_click") or right_controller.is_button_pressed("ax_button")
-	if not trigger_pressed and left_controller and left_controller.get_is_active():
-		trigger_pressed = left_controller.get_float("trigger") > 0.6 or left_controller.is_button_pressed("trigger_click") or left_controller.is_button_pressed("ax_button")
+	if _ctrl_live(right_controller):
+		trigger_pressed = _ctrl_float(right_controller, &"trigger") > 0.6 or _ctrl_pressed(right_controller, &"trigger_click") or _ctrl_pressed(right_controller, &"ax_button")
+	if not trigger_pressed and _ctrl_live(left_controller):
+		trigger_pressed = _ctrl_float(left_controller, &"trigger") > 0.6 or _ctrl_pressed(left_controller, &"trigger_click") or _ctrl_pressed(left_controller, &"ax_button")
 
 	if trigger_pressed and input_cooldown <= 0.0:
 		input_cooldown = 0.4
