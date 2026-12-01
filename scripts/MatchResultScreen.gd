@@ -15,6 +15,7 @@ var _input_grace_timer: float = 0.65
 
 var _left_ctrl: XRController3D = null
 var _right_ctrl: XRController3D = null
+var _desktop_sim: Node = null
 var _camera: Camera3D = null
 
 
@@ -41,6 +42,7 @@ func setup(winner: Node3D, loser: Node3D, tech_name: String, player_char: Node3D
 	if scene:
 		_left_ctrl = scene.find_child("LeftHand", true, false) as XRController3D
 		_right_ctrl = scene.find_child("RightHand", true, false) as XRController3D
+		_desktop_sim = scene.find_child("DesktopXRSimulator", true, false)
 	_camera = get_viewport().get_camera_3d() if get_viewport() else null
 
 	var winner_is_player: bool = (winner != null and is_instance_valid(winner) and bool(winner.get("is_player")))
@@ -212,10 +214,10 @@ func _process(delta: float) -> void:
 
 	for ctrl in [_left_ctrl, _right_ctrl]:
 		if ctrl and is_instance_valid(ctrl):
-			var stick: Vector2 = ctrl.get_vector2("primary")
+			var stick: Vector2 = XRInputUtil.axis_vec2(ctrl, &"primary", _desktop_sim, _left_ctrl)
 			if absf(stick.y) > absf(stick_y):
 				stick_y = stick.y
-			if ctrl.is_button_pressed("ax_button") or ctrl.get_float("trigger") > 0.75:
+			if XRInputUtil.button_pressed(ctrl, &"ax_button", _desktop_sim, _left_ctrl) or XRInputUtil.axis_float(ctrl, &"trigger", _desktop_sim, _left_ctrl) > 0.75:
 				confirm_pressed = true
 
 	var stick_dir: int = 1 if stick_y > 0.55 else (-1 if stick_y < -0.55 else 0)

@@ -13,11 +13,13 @@ var panel_mesh: MeshInstance3D = null
 
 var _left_ctrl: XRController3D = null
 var _right_ctrl: XRController3D = null
+var _desktop_sim: Node = null
 var _camera: Camera3D = null
 
-var _input_grace_timer: float = 0.55
+var _input_grace_timer: float = 0.35
 var _prev_pressed: bool = true
 var _is_closing: bool = false
+var _desktop_mode: bool = false
 
 
 static func spawn_if_needed(tree: SceneTree, cam: Camera3D, l_ctrl: XRController3D, r_ctrl: XRController3D) -> Node3D:
@@ -43,6 +45,8 @@ func setup(cam: Camera3D, l_ctrl: XRController3D, r_ctrl: XRController3D) -> voi
 	_camera = cam
 	_left_ctrl = l_ctrl
 	_right_ctrl = r_ctrl
+	_desktop_mode = not OS.has_feature("android")
+	_refresh_desktop_sim()
 	if not _camera and get_viewport():
 		_camera = get_viewport().get_camera_3d()
 
@@ -50,6 +54,19 @@ func setup(cam: Camera3D, l_ctrl: XRController3D, r_ctrl: XRController3D) -> voi
 	_position_in_front_of_camera()
 	if get_tree():
 		get_tree().paused = true
+	set_process_input(true)
+	set_process_unhandled_input(true)
+
+
+func _refresh_desktop_sim() -> void:
+	if _desktop_sim and is_instance_valid(_desktop_sim):
+		return
+	if _left_ctrl and is_instance_valid(_left_ctrl):
+		var origin: Node = _left_ctrl.get_parent()
+		if origin:
+			_desktop_sim = origin.get_node_or_null("DesktopXRSimulator")
+	if (not _desktop_sim) and get_tree() and get_tree().current_scene:
+		_desktop_sim = get_tree().current_scene.find_child("DesktopXRSimulator", true, false)
 
 
 func _build_ui() -> void:
@@ -128,7 +145,7 @@ func _build_ui() -> void:
 		+ "• [b]Fist Flurry IA[/b]: punches sintéticos escalados por BP; Meteor crater_decal; Goku/Vegeta copy.\n"
 		+ "• [b]Balance[/b]: momentum dome Ki 18→12; gates Flurry/Sonic en ki_economy.\n"
 		+ "• [b]HUD[/b]: Approach Bar 80%/100%; prompts bloqueados en secuencias; barra Ki muestra reserva.\n\n"
-		+ "[color=#8ad4ff]Cierra con Trigger / A / B (o Space en desktop).[/color]"
+		+ "[color=#8ad4ff]Cierra con Trigger / A / B · Desktop: Space, Enter, Esc o Click.[/color]"
 		+ "[/color]"
 	)
 	vbox.add_child(body)
@@ -147,7 +164,7 @@ func _build_ui() -> void:
 	vbox.add_child(btn_panel)
 
 	var btn_lbl := Label.new()
-	btn_lbl.text = "PULSA TRIGGER / A / B PARA CERRAR E INICIAR"
+	btn_lbl.text = "SPACE / CLICK / ENTER / ESC — CERRAR E INICIAR" if _desktop_mode else "PULSA TRIGGER / A / B PARA CERRAR E INICIAR"
 	btn_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	var b_set := LabelSettings.new()
 	b_set.font_size = 22
@@ -183,10 +200,45 @@ func _position_in_front_of_camera() -> void:
 	rotate_object_local(Vector3.UP, PI)
 
 
+func _input(event: InputEvent) -> void:
+	if _is_closing or _input_grace_timer > 0.0:
+		return
+	if _is_desktop_confirm_event(event):
+		get_viewport().set_input_as_handled()
+		_close_and_start()
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if _is_closing or _input_grace_timer > 0.0:
+		return
+	if _is_desktop_confirm_event(event):
+		get_viewport().set_input_as_handled()
+		_close_and_start()
+
+
+func _is_desktop_confirm_event(event: InputEvent) -> bool:
+	if event is InputEventKey:
+		var key_ev: InputEventKey = event as InputEventKey
+		if key_ev.pressed and not key_ev.echo:
+			return key_ev.keycode == KEY_SPACE \
+				or key_ev.keycode == KEY_ENTER \
+				or key_ev.keycode == KEY_KP_ENTER \
+				or key_ev.keycode == KEY_ESCAPE \
+				or key_ev.physical_keycode == KEY_SPACE
+	if event is InputEventMouseButton:
+		var mouse_ev: InputEventMouseButton = event as InputEventMouseButton
+		if mouse_ev.pressed and (mouse_ev.button_index == MOUSE_BUTTON_LEFT or mouse_ev.button_index == MOUSE_BUTTON_RIGHT):
+			return true
+	if event.is_action_pressed("ui_accept"):
+		return true
+	return false
+
+
 func _process(delta: float) -> void:
 	if _is_closing:
 		return
 	_position_in_front_of_camera()
+	_refresh_desktop_sim()
 
 	if _input_grace_timer > 0.0:
 		_input_grace_timer -= delta
@@ -200,13 +252,18 @@ func _process(delta: float) -> void:
 
 
 func _is_any_confirm_pressed() -> bool:
-	if Input.is_action_just_pressed("ui_accept") or Input.is_key_pressed(KEY_SPACE) or Input.is_key_pressed(KEY_ENTER):
+	# Poll path (VR controllers / sticky keys). Desktop prefer _input events.
+	if Input.is_key_pressed(KEY_SPACE) or Input.is_key_pressed(KEY_ENTER) or Input.is_key_pressed(KEY_ESCAPE):
+		return true
+	if _desktop_mode and (Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) or Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)):
 		return true
 	for ctrl in [_left_ctrl, _right_ctrl]:
 		if ctrl and is_instance_valid(ctrl):
-			if ctrl.is_button_pressed("trigger_click") or ctrl.is_button_pressed("ax_button") or ctrl.is_button_pressed("by_button"):
+			if XRInputUtil.button_pressed(ctrl, &"trigger_click", _desktop_sim, _left_ctrl) \
+				or XRInputUtil.button_pressed(ctrl, &"ax_button", _desktop_sim, _left_ctrl) \
+				or XRInputUtil.button_pressed(ctrl, &"by_button", _desktop_sim, _left_ctrl):
 				return true
-			if ctrl.get_float("trigger") > 0.72:
+			if XRInputUtil.axis_float(ctrl, &"trigger", _desktop_sim, _left_ctrl) > 0.72:
 				return true
 	return false
 

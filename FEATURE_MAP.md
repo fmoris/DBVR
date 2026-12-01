@@ -69,14 +69,27 @@ Mapa vivo de funcionalidades, escenas, recursos, shaders y puntos de entrada de 
 | **Director Dramático Cinematográfico** | [DramaticDirector.gd](file:///d:/Mis%20Documentos/dbzvr/scripts/DramaticDirector.gd) | Intros, Finishers K.O., eventos Zenkai, banners 3D, reset de estado estático entre combates y control de atmósfera/cámara lenta. |
 | **HUD Holográfico de Muñeca Izquierda** | [vr_hud.gd](file:///d:/Mis%20Documentos/dbzvr/scripts/vr_hud.gd), [vr_hud.tscn](file:///d:/Mis%20Documentos/dbzvr/vr_hud.tscn) | Micro-HUD Scouter diegético en la mano izquierda (`780×480` -> `0.178×0.110m`) con retratos hexagonales oficiales de Goku y Vegeta actualizados en vivo según su transformación, halos (`target_normal`/`target_fight`), fondo `scouter_radar`/`info_obi`, tubo de Ki (`indicator_base` + `icon_ki_blast`), insignias triangulares `alert_base_*` de umbrales (25/50/75/MAX), cooldowns y pistas de transformación. |
 | **Destrucción de Arena e Impactos** | [ArenaDestructionManager.gd](file:///d:/Mis%20Documentos/dbzvr/scripts/ArenaDestructionManager.gd) | Física de destrucción de rocas/pilares (`PillarSpire_*`), cráteres sísmicos (`METEOR_SMASH` y Martillazo), escombros y daño ambiental AoE. |
-| **Simulador XR en Escritorio** | [DesktopXRSimulator.gd](file:///d:/Mis%20Documentos/dbzvr/scripts/debug/DesktopXRSimulator.gd) | Simulación de manos, cámara, gatillos y sticks para probar combate libre y Melee Rítmico sin visor OpenXR conectado. |
+| **Simulador XR en Escritorio (PC Play/Test)** | [DesktopXRSimulator.gd](file:///d:/Mis%20Documentos/dbzvr/scripts/debug/DesktopXRSimulator.gd) | Emulación VR en PC (1ª persona). **Combate:** `-Arena`/`-Play`. En cúpula: Numpad 8/4/5/6/1/3 = zonas; ataque LMB jab / RMB cargado / ambos martillo; defensa LMB Trigger / RMB Grip. Fuera: WASD, Ki Blast clicks, supers 1–5, etc. |
+| **Puente de Input XR unificado** | [xr_input_util.gd](file:///d:/Mis%20Documentos/dbzvr/scripts/xr_input_util.gd) | Toda lectura de botones/ejes XR de combate pasa aquí (OpenXR o DesktopXRSimulator). |
+| **CombatActionBus (PC/VR parity; online later)** | [CombatActionBus.gd](file:///d:/Mis%20Documentos/dbzvr/scripts/CombatActionBus.gd) | Autoload de acciones de alto nivel (`PUNCH`, `GUARD`, `KI_BLAST`, `SUPER_START`, `Z_VANISH`, `TELEPORT`, …). Mismo contrato PC/Quest; gancho futuro para netcode (sin ENet/RPC aún). |
 | **Selector Interactivo de HUD Melee** | [MeleeHudPreview.gd](file:///d:/Mis%20Documentos/dbzvr/scripts/MeleeHudPreview.gd), [melee_hud_preview.tscn](file:///d:/Mis%20Documentos/dbzvr/melee_hud_preview.tscn) | Vista 3D de escritorio para comparar 3 alternativas de HUD Melee VR (por defecto **3. Cine Anime Minimalista**) con selector `⚡ Forma` de retratos hexagonales, rotación de cámara y escenarios. |
 | **Probador de Transparencia de Aura Ki** | [KiAuraPreview.gd](file:///d:/Mis%20Documentos/dbzvr/scripts/KiAuraPreview.gd), [ki_aura_preview.tscn](file:///d:/Mis%20Documentos/dbzvr/ki_aura_preview.tscn) | Vista 3D de escritorio en 1ra persona VR y 3ra persona (`run_desktop_preview.ps1 -KiAura`) para comparar 6 grados de transparencia y despeje frontal VR (`opacity_mult`, `fp_center_clear`) en tiempo real. |
 | **Runner Automatizado de Combate** | [CombatSequenceRunner.gd](file:///d:/Mis%20Documentos/dbzvr/scripts/tests/CombatSequenceRunner.gd) | Ejecuta secuencias automatizadas `--test-suite=all` sobre `DesktopXRSimulator` para validación en escritorio/headless, incluyendo suites ofensivas (`followup_melee`, `followup_hammer`, `followup_super`, `followup_barrage`, `followup_barrage_relaunch`, `followup_all`), defensivas (`followup_def_melee`, `followup_def_hammer`, `followup_def_super`, `followup_def_barrage`, `followup_def_all`) e inversiones Defensa ➔ Ataque (`followup_rev_hammer`, `followup_rev_barrage_return`, `followup_rev_barrage_vanish`, `followup_rev_super`, `followup_reversals_all`). |
 
 ---
 
-## 6. Tooling de Build APK Fuera del Chat (0 Tokens) y Hooks
+## 6. Roadmap Online (documento; sin netcode aún)
+
+| Hito | Notas |
+|---|---|
+| **Contrato listo** | `CombatActionBus` emite acciones post-input (mismo en PC y Quest). No sincronizar tracking OpenXR crudo. |
+| **Vertical 1** | LAN 1v1 P2P (ENet), builds Windows; dos ventanas desktop como banco de prueba antes de lentes. |
+| **Autoridad** | Host/servidor ligero; cliente envía `action_id` + timing; sync estado combate (Ki/NP/hitboxes) ~20–30 Hz; VFX locales. |
+| **Después** | Cross-play Quest ↔ PC. |
+
+---
+
+## 7. Tooling de Build APK Fuera del Chat (0 Tokens) y Hooks
 
 | Componente | Ruta | Responsabilidad |
 |---|---|---|

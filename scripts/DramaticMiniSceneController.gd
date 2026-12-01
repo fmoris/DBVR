@@ -65,6 +65,15 @@ var _hud_progress_lbl: Label3D = null
 var _cached_cam: Camera3D = null
 var _cached_l_ctrl: XRController3D = null
 var _cached_r_ctrl: XRController3D = null
+var _cached_desktop_sim: Node = null
+
+
+func _ctrl_pressed(ctrl: XRController3D, action: StringName) -> bool:
+	return XRInputUtil.button_pressed(ctrl, action, _cached_desktop_sim, _cached_l_ctrl)
+
+
+func _ctrl_float(ctrl: XRController3D, action: StringName) -> float:
+	return XRInputUtil.axis_float(ctrl, action, _cached_desktop_sim, _cached_l_ctrl)
 
 
 func _ready() -> void:
@@ -373,10 +382,12 @@ func _resolve_vr_nodes(player: Node3D) -> void:
 	if not player or not is_instance_valid(player):
 		return
 	var origin: Node = player.get_parent()
+	_cached_desktop_sim = null
 	if origin:
 		_cached_cam = origin.get_node_or_null("XRCamera3D") as Camera3D
 		_cached_l_ctrl = origin.get_node_or_null("LeftHand") as XRController3D
 		_cached_r_ctrl = origin.get_node_or_null("RightHand") as XRController3D
+		_cached_desktop_sim = origin.get_node_or_null("DesktopXRSimulator")
 	if not _cached_cam and get_viewport():
 		_cached_cam = get_viewport().get_camera_3d()
 
@@ -498,10 +509,10 @@ func _process_player_miniscene(real_delta: float) -> void:
 	_prev_l_pos = l_pos
 	_prev_r_pos = r_pos
 
-	var l_grip: bool = _cached_l_ctrl != null and (_cached_l_ctrl.get_float("grip") > 0.5 or _cached_l_ctrl.is_button_pressed("grip_click"))
-	var r_grip: bool = _cached_r_ctrl != null and (_cached_r_ctrl.get_float("grip") > 0.5 or _cached_r_ctrl.is_button_pressed("grip_click"))
-	var l_trig: bool = _cached_l_ctrl != null and (_cached_l_ctrl.get_float("trigger") > 0.5 or _cached_l_ctrl.is_button_pressed("trigger_click"))
-	var r_trig: bool = _cached_r_ctrl != null and (_cached_r_ctrl.get_float("trigger") > 0.5 or _cached_r_ctrl.is_button_pressed("trigger_click"))
+	var l_grip: bool = _cached_l_ctrl != null and (_ctrl_float(_cached_l_ctrl, &"grip") > 0.5 or _ctrl_pressed(_cached_l_ctrl, &"grip_click"))
+	var r_grip: bool = _cached_r_ctrl != null and (_ctrl_float(_cached_r_ctrl, &"grip") > 0.5 or _ctrl_pressed(_cached_r_ctrl, &"grip_click"))
+	var l_trig: bool = _cached_l_ctrl != null and (_ctrl_float(_cached_l_ctrl, &"trigger") > 0.5 or _ctrl_pressed(_cached_l_ctrl, &"trigger_click"))
+	var r_trig: bool = _cached_r_ctrl != null and (_ctrl_float(_cached_r_ctrl, &"trigger") > 0.5 or _ctrl_pressed(_cached_r_ctrl, &"trigger_click"))
 	var just_trig_l: bool = l_trig and not _prev_trig_l
 	var just_trig_r: bool = r_trig and not _prev_trig_r
 	_prev_trig_l = l_trig

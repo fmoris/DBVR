@@ -5590,6 +5590,91 @@ func _register_hit(zone: Dictionary, ctrl_node: XRController3D, hand_name: Strin
 		_begin_phase_transition("start_defense", 0.50, msg_tag, Color(1.0, 0.75, 0.2))
 
 
+## Contexto PC: qué rol tiene el jugador en la cúpula activa.
+func get_desktop_melee_context() -> Dictionary:
+	var atk_p: bool = attacker != null and is_instance_valid(attacker) and bool(attacker.get("is_player"))
+	var def_p: bool = defender != null and is_instance_valid(defender) and bool(defender.get("is_player"))
+	return {
+		"active": true,
+		"phase": int(phase),
+		"is_attack": phase == DomePhase.ATTACK_RECORDING and atk_p,
+		"is_defense": phase == DomePhase.DEFENSE_RHYTHM and def_p,
+		"zone_count": ZONE_DEFINITIONS.size()
+	}
+
+
+## Desktop PC: registra golpe en zona sin tracking VR (jab / charged / hammer).
+func inject_desktop_zone_strike(zone_id: int, tier: StringName) -> bool:
+	if phase != DomePhase.ATTACK_RECORDING:
+		return false
+	if not attacker or not is_instance_valid(attacker) or not bool(attacker.get("is_player")):
+		return false
+	if attack_intro_pause_timer > 0.0 or attack_step_cooldown > 0.0:
+		return false
+	if current_attack_step >= max_allowed_hits:
+		return false
+	if transition_timer > 0.0:
+		return false
+
+	if tier == &"hammer":
+		return _inject_desktop_hammer()
+
+	var z_id: int = clampi(zone_id, 0, maxi(target_zones.size() - 1, 0))
+	if target_zones.is_empty() or z_id >= target_zones.size():
+		return false
+	var zone: Dictionary = target_zones[z_id]
+	if float(zone.get("cooldown", 0.0)) > 0.0:
+		return false
+
+	var hand_idx: int = 0 if (z_id == 2 or z_id == 4) else 1
+	var ctrl: XRController3D = _get_controller("LeftHand" if hand_idx == 0 else "RightHand")
+	if not ctrl:
+		return false
+
+	# Carga sintética: charged >= 0.50s (no V3 automático; eso sigue siendo hold VR largo)
+	fist_charge_times[hand_idx] = 0.55 if tier == &"charged" else 0.0
+	fist_locked_haptic[hand_idx] = tier == &"charged"
+	is_fist_closed[hand_idx] = true
+	hand_must_retract[hand_idx] = false
+
+	var punch_fwd: Vector3 = -global_transform.basis.z if is_inside_tree() else Vector3.FORWARD
+	var syn_vel: Vector3 = punch_fwd * (3.4 if tier == &"charged" else 2.6) + Vector3.UP * 0.15
+	var stroke: float = 0.34 if tier == &"charged" else 0.28
+	_register_hit(zone, ctrl, "LeftHand" if hand_idx == 0 else "RightHand", hand_idx, syn_vel, syn_vel.length(), stroke)
+	CombatActionBus.emit_action(CombatActionBus.PUNCH, {"zone_id": z_id, "tier": String(tier), "desktop": true})
+	return true
+
+
+func _inject_desktop_hammer() -> bool:
+	if current_attack_step >= max_allowed_hits or target_zones.size() <= 1:
+		return false
+	var left_ctrl: XRController3D = _get_controller("LeftHand")
+	var right_ctrl: XRController3D = _get_controller("RightHand")
+	if not left_ctrl or not right_ctrl:
+		return false
+
+	var cfg_hm: KiEconomyConfig = KiEconomyConfig.get_default()
+	var hm_cost: float = float(cfg_hm.melee_hammer_cost) if cfg_hm.get("melee_hammer_cost") != null else 15.0
+	var atk_ki_before: float = float(attacker.get("current_ki")) if (attacker and attacker.get("current_ki") != null) else 0.0
+	var avail_hm_ki: float = maxf(atk_ki_before - _declared_ki_reserved, 0.0)
+	if avail_hm_ki < hm_cost:
+		_spawn_impact_popup(target_zones[1]["node"].global_position, "⚠️ ¡KI INSUFICIENTE (-%d Ki)!" % int(hm_cost), Color(1.0, 0.35, 0.25))
+		return false
+
+	var plex_pos: Vector3 = target_zones[1]["node"].global_position
+	left_ctrl.global_position = plex_pos + Vector3(-0.06, 0.10, 0.04)
+	right_ctrl.global_position = plex_pos + Vector3(0.06, 0.10, 0.04)
+	hammer_primed = true
+	hammer_charge_time = HAMMER_CHARGE_REQ
+	is_fist_closed = [true, true]
+	left_velocity = Vector3.DOWN * 2.4
+	right_velocity = Vector3.DOWN * 2.4
+	var ok: bool = _check_hammer_finisher()
+	if ok:
+		CombatActionBus.emit_action(CombatActionBus.HAMMER, {"desktop": true})
+	return ok
+
+
 func _check_hammer_finisher() -> bool:
 	if not hammer_primed and hammer_charge_time < HAMMER_CHARGE_REQ:
 		return false

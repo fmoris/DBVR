@@ -21,6 +21,7 @@ Gestionar proyectiles de Ki (rápidos y cargados), secuencias Bullet-Time de Sú
 - `godot-raycasting-queries`
 
 ## Invariantes Críticas
+- Lecturas de botones/ejes XR en SuperBeam/BeamClash **solo** vía `XRInputUtil` + `desktop_sim` (DesktopXRSimulator). Prohibido `XRController3D.get_float` / `is_button_pressed` / `get_vector2` en crudo.
 - El Bullet-Time adaptativo siempre debe restaurar `Engine.time_scale = 1.0` al finalizar o cancelar la secuencia.
 - En Beam Clash, la IA no dispara Ki Blasts durante el choque; el haz avanza y resuelve al llegar a 0 Ki o desistir.
 - Cero referencias a `ki_sphere.gdshader` o `ki_corona.gdshader`.

@@ -1422,7 +1422,12 @@ func _ctrl_pressed(c: XRController3D, action: StringName) -> bool:
 		return false
 	if _dome and is_instance_valid(_dome) and _dome.has_method("_ctrl_pressed"):
 		return bool(_dome._ctrl_pressed(c, action))
-	return c.is_button_pressed(action)
+	var sim: Node = null
+	var left_ref: XRController3D = null
+	if _dome and is_instance_valid(_dome):
+		sim = _dome.get("_cached_desktop_sim") as Node
+		left_ref = _dome.get("_cached_left_ctrl") as XRController3D
+	return XRInputUtil.button_pressed(c, action, sim, left_ref)
 
 
 func _ctrl_float(c: XRController3D, action: StringName) -> float:
@@ -1430,7 +1435,12 @@ func _ctrl_float(c: XRController3D, action: StringName) -> float:
 		return 0.0
 	if _dome and is_instance_valid(_dome) and _dome.has_method("_ctrl_float"):
 		return float(_dome._ctrl_float(c, action))
-	return c.get_float(action)
+	var sim: Node = null
+	var left_ref: XRController3D = null
+	if _dome and is_instance_valid(_dome):
+		sim = _dome.get("_cached_desktop_sim") as Node
+		left_ref = _dome.get("_cached_left_ctrl") as XRController3D
+	return XRInputUtil.axis_float(c, action, sim, left_ref)
 
 
 func _ctrl_vec2(c: XRController3D, action: StringName) -> Vector2:
@@ -1438,7 +1448,12 @@ func _ctrl_vec2(c: XRController3D, action: StringName) -> Vector2:
 		return Vector2.ZERO
 	if _dome and is_instance_valid(_dome) and _dome.has_method("_ctrl_vec2"):
 		return _dome._ctrl_vec2(c, action) as Vector2
-	return c.get_vector2(action)
+	var sim: Node = null
+	var left_ref: XRController3D = null
+	if _dome and is_instance_valid(_dome):
+		sim = _dome.get("_cached_desktop_sim") as Node
+		left_ref = _dome.get("_cached_left_ctrl") as XRController3D
+	return XRInputUtil.axis_vec2(c, action, sim, left_ref)
 
 
 func _is_fist_closed_ctrl(c: XRController3D) -> bool:

@@ -74,10 +74,35 @@ var prev_r_hand_pos: Vector3 = Vector3.ZERO
 var l_hand_vel: Vector3 = Vector3.ZERO
 var r_hand_vel: Vector3 = Vector3.ZERO
 
+# Desktop / OpenXR input bridge (XRInputUtil + DesktopXRSimulator)
+var _cached_desktop_sim: Node = null
+var _cached_left_ctrl: XRController3D = null
+
 const ZenkaiAuraShader = preload("res://shaders/zenkai_aura.gdshader")
 const KiBeamShader = preload("res://shaders/ki_beam.gdshader")
 const ShockwaveShader = preload("res://shaders/shockwave.gdshader")
 const BeamClashControllerClass = preload("res://scripts/BeamClashController.gd")
+
+
+func _refresh_input_cache(origin: Node) -> void:
+	_cached_desktop_sim = null
+	_cached_left_ctrl = null
+	if origin == null or not is_instance_valid(origin):
+		return
+	_cached_left_ctrl = origin.get_node_or_null("LeftHand") as XRController3D
+	_cached_desktop_sim = origin.get_node_or_null("DesktopXRSimulator")
+
+
+func _ctrl_pressed(ctrl: XRController3D, action: StringName) -> bool:
+	return XRInputUtil.button_pressed(ctrl, action, _cached_desktop_sim, _cached_left_ctrl)
+
+
+func _ctrl_float(ctrl: XRController3D, action: StringName) -> float:
+	return XRInputUtil.axis_float(ctrl, action, _cached_desktop_sim, _cached_left_ctrl)
+
+
+func _ctrl_vec2(ctrl: XRController3D, action: StringName) -> Vector2:
+	return XRInputUtil.axis_vec2(ctrl, action, _cached_desktop_sim, _cached_left_ctrl)
 
 
 func _get_attacker_hand_position() -> Vector3:
@@ -357,6 +382,7 @@ func _check_player_defense_options() -> void:
 	if not origin:
 		return
 
+	_refresh_input_cache(origin)
 	var l_ctrl = origin.get_node_or_null("LeftHand") as XRController3D
 	var r_ctrl = origin.get_node_or_null("RightHand") as XRController3D
 	var cam = origin.get_node_or_null("XRCamera3D") as Camera3D
@@ -364,10 +390,10 @@ func _check_player_defense_options() -> void:
 	if defender and is_instance_valid(defender) and (defender_is_defenseless or bool(defender.get("is_defenseless_crash"))):
 		return
 
-	var l_grip: bool = (l_ctrl.get_float("grip") > 0.55 or l_ctrl.is_button_pressed("grip_click")) if l_ctrl else false
-	var r_grip: bool = (r_ctrl.get_float("grip") > 0.55 or r_ctrl.is_button_pressed("grip_click")) if r_ctrl else false
-	var l_trig: bool = (l_ctrl.get_float("trigger") > 0.55 or l_ctrl.is_button_pressed("trigger_click")) if l_ctrl else false
-	var r_trig: bool = (r_ctrl.get_float("trigger") > 0.55 or r_ctrl.is_button_pressed("trigger_click")) if r_ctrl else false
+	var l_grip: bool = (_ctrl_float(l_ctrl, &"grip") > 0.55 or _ctrl_pressed(l_ctrl, &"grip_click")) if l_ctrl else false
+	var r_grip: bool = (_ctrl_float(r_ctrl, &"grip") > 0.55 or _ctrl_pressed(r_ctrl, &"grip_click")) if r_ctrl else false
+	var l_trig: bool = (_ctrl_float(l_ctrl, &"trigger") > 0.55 or _ctrl_pressed(l_ctrl, &"trigger_click")) if l_ctrl else false
+	var r_trig: bool = (_ctrl_float(r_ctrl, &"trigger") > 0.55 or _ctrl_pressed(r_ctrl, &"trigger_click")) if r_ctrl else false
 
 	var bp_atk: float = maxf(float(attacker.get("current_np")) if (attacker and attacker.get("current_np") != null) else 10000.0, 100.0)
 	var bp_def: float = maxf(float(defender.get("current_np")) if (defender and defender.get("current_np") != null) else 10000.0, 100.0)
@@ -388,8 +414,8 @@ func _check_player_defense_options() -> void:
 				return
 
 	# OPCIÓN 2: ESQUIVAR (Z-VANISH) — flick rápido en joystick izquierdo o derecho (requiere ≥10 Ki, premia +15 Ki)
-	var stick_l: Vector2 = l_ctrl.get_vector2("primary") if l_ctrl else Vector2.ZERO
-	var stick_r: Vector2 = r_ctrl.get_vector2("primary") if r_ctrl else Vector2.ZERO
+	var stick_l: Vector2 = _ctrl_vec2(l_ctrl, &"primary") if l_ctrl else Vector2.ZERO
+	var stick_r: Vector2 = _ctrl_vec2(r_ctrl, &"primary") if r_ctrl else Vector2.ZERO
 	if (stick_l.length() > 0.72 or stick_r.length() > 0.72 or defender.get("is_teleporting")) and def_ki >= 10.0:
 		_resolve_evasion()
 		return
@@ -514,6 +540,7 @@ func _trigger_beam_clash(clash_defender: Node3D, counter_tech: String, counter_c
 
 
 func _resolve_deflection() -> void:
+	CombatActionBus.emit_action(CombatActionBus.BEAM_DEFLECT)
 	state = BeamState.DEFLECTED
 	is_active = false
 	Engine.time_scale = 1.0
@@ -559,6 +586,7 @@ func _start_hand_holding(bp_atk: float, bp_def: float) -> void:
 	hold_stall_timer = 0.0
 	hold_required_sec = clampf(1.85 * sqrt(bp_atk / maxf(bp_def, 100.0)), 1.30, 2.40)
 	Engine.time_scale = 0.35
+	CombatActionBus.emit_action(CombatActionBus.BEAM_HOLD)
 
 
 func _process_hand_holding(delta: float) -> void:
@@ -571,10 +599,12 @@ func _process_hand_holding(delta: float) -> void:
 	_update_defender_hand_velocities(real_delta)
 
 	var origin: XROrigin3D = defender.get_parent() as XROrigin3D if (defender and defender.get("is_player")) else null
+	if origin:
+		_refresh_input_cache(origin)
 	var l_ctrl = origin.get_node_or_null("LeftHand") as XRController3D if origin else null
 	var r_ctrl = origin.get_node_or_null("RightHand") as XRController3D if origin else null
-	var l_grip: bool = (l_ctrl.get_float("grip") > 0.50 or l_ctrl.is_button_pressed("grip_click")) if l_ctrl else false
-	var r_grip: bool = (r_ctrl.get_float("grip") > 0.50 or r_ctrl.is_button_pressed("grip_click")) if r_ctrl else false
+	var l_grip: bool = (_ctrl_float(l_ctrl, &"grip") > 0.50 or _ctrl_pressed(l_ctrl, &"grip_click")) if l_ctrl else false
+	var r_grip: bool = (_ctrl_float(r_ctrl, &"grip") > 0.50 or _ctrl_pressed(r_ctrl, &"grip_click")) if r_ctrl else false
 
 	if not (l_grip and r_grip):
 		# Soltó los Grips antes de disipar el rayo -> impacto directo
@@ -629,6 +659,7 @@ func _resolve_containment_block(is_failed_deflect: bool = false) -> void:
 	state = BeamState.BLOCKED
 	is_active = false
 	Engine.time_scale = 1.0
+	CombatActionBus.emit_action(CombatActionBus.BEAM_BLOCK, {"failed_deflect": is_failed_deflect})
 
 	var bp_atk: float = maxf(float(attacker.get("current_np")) if (attacker and attacker.get("current_np") != null) else 10000.0, 100.0)
 	var bp_def: float = maxf(float(defender.get("current_np")) if (defender and defender.get("current_np") != null) else 10000.0, 100.0)
@@ -748,6 +779,7 @@ func _resolve_evasion() -> void:
 	state = BeamState.EVADED
 	is_active = false
 	Engine.time_scale = 1.0
+	CombatActionBus.emit_action(CombatActionBus.Z_VANISH, {"context": "beam"})
 
 	if attacker and is_instance_valid(attacker) and bool(attacker.get("is_comeback_zenkai")) and attacker.has_method("notify_attack_failed"):
 		attacker.notify_attack_failed()
