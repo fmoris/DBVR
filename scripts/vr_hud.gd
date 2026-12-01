@@ -1,20 +1,27 @@
 @tool
 extends Node3D
 
-# --- Parámetros de Posicionamiento Fijo (Simulador/Fallback) ---
-@export var distance_from_camera: float = 1.55
-@export var horizontal_offset: float = 0.0
-@export var vertical_offset: float = -0.34
-@export var tilt_angle_degrees: float = 14.0
+# --- Parámetros legacy (ya no se usa ancla 3D/brazo; HUD fijo de pantalla) ---
+@export var distance_from_camera: float = 1.06
+@export var horizontal_offset: float = -0.42
+@export var vertical_offset: float = -0.28
+@export var tilt_angle_degrees: float = 8.0
+@export var yaw_angle_degrees: float = 12.0
 @export var enable_debug_tooltip: bool = false
 
 @onready var sub_viewport: SubViewport = $SubViewport
 @onready var hud_mesh: MeshInstance3D = $HUDMesh
 
-# --- Elementos de la Interfaz Canónica de Dragon Ball (Micro-HUD Scouter Zenkai) ---
+# --- Elementos de la Interfaz Canónica de Dragon Ball (Micro-HUD Jugador en pantalla) ---
 const ZENKAI_UI_DIR: String = "res://assets/ui_zenkai/"
 const HexPortraitUtil = preload("res://scripts/hex_portrait_util.gd")
+const HUD_VIEWPORT_SIZE := Vector2i(420, 420)
+const HUD_MESH_SIZE := Vector2(0.118, 0.118)
+const POWER_SCAN_DURATION: float = 3.0
+const SCREEN_HUD_SIZE := Vector2(320, 200)
 var _ui_tex_cache: Dictionary = {}
+var _screen_hud_layer: CanvasLayer = null
+var _screen_hud_layout: Control = null
 
 var scouter_panel: Panel = null
 var _player_hex_rect: TextureRect = null
@@ -31,6 +38,7 @@ var _threshold_icons: Array[TextureRect] = []
 var ki_text_label: Label = null
 var ki_cost_label: Label = null
 var ki_progress_bar: ProgressBar = null
+var _ki_ring: TextureProgressBar = null
 var guard_badge_label: Label = null
 var zenkai_badge_label: Label = null
 var action_status_label: Label = null
@@ -41,10 +49,19 @@ var dramatic_bonus_panel: PanelContainer = null
 var dramatic_bonus_label: Label = null
 var _cooldowns_panel: PanelContainer = null
 var super_cooldowns_label: Label = null
+var _power_slots_hbox: HBoxContainer = null
+var _power_slot_icons: Array[TextureRect] = []
+var _power_slot_overlays: Array[Label] = []
 var _transform_hint_panel: PanelContainer = null
-var _transform_hint_style: StyleBoxFlat = null
+var _transform_hint_style: StyleBox = null
 var transform_hint_label: Label = null
 var _scouter_panel_style: StyleBoxFlat = null
+var _scan_panel: PanelContainer = null
+var _scan_label: Label = null
+var _scan_timer: float = 0.0
+var _last_scan_text: String = ""
+var _corner_hud_ready: bool = false
+var _power_scan_connected: bool = false
 
 var gesture_tree_ref: Node = null
 var player_instance: Node = null
@@ -126,34 +143,23 @@ var _last_enemy_hex_path: String = ""
 var _last_rival_form_text: String = ""
 
 func _ready() -> void:
-	if not sub_viewport or not hud_mesh:
-		return
-		
-	# Configurar material sin prueba de profundidad y transparente para el HUD
-	var mat = StandardMaterial3D.new()
-	mat.transparency = StandardMaterial3D.TRANSPARENCY_ALPHA
-	mat.shading_mode = StandardMaterial3D.SHADING_MODE_UNSHADED # Glow directo sin sombras
-	mat.albedo_texture = sub_viewport.get_texture()
-	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	mat.no_depth_test = true
-	mat.render_priority = 110
-	hud_mesh.material_override = mat
+	# Apagar por completo el quad 3D / SubViewport (era el HUD de brazo/visor espacial)
+	if hud_mesh and is_instance_valid(hud_mesh):
+		hud_mesh.visible = false
+		hud_mesh.scale = Vector3.ZERO
+	if sub_viewport and is_instance_valid(sub_viewport):
+		sub_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
 
-	# Redimensionar con relación cuadrada 1:1 para evitar distorsión en los retratos hexagonales Zenkai
-	if sub_viewport:
-		sub_viewport.size = Vector2i(780, 480)
-	if hud_mesh.mesh is QuadMesh:
-		hud_mesh.mesh.size = Vector2(0.178, 0.110)
-
-	# Construir la interfaz Dragon Ball Sci-Fi / Scouter procedimentalmente
+	_setup_screen_hud_layer()
 	_build_dragon_ball_hud()
 
 	if not Engine.is_editor_hint():
-		call_deferred("_setup_wrist_hud")
+		call_deferred("_finalize_screen_hud")
 		if enable_debug_tooltip:
 			call_deferred("_setup_debug_tooltip")
 		call_deferred("_setup_moves_guide_hud")
 		call_deferred("_connect_voice_combat_signals")
+		call_deferred("_connect_power_scan_signals")
 
 
 func _connect_voice_combat_signals() -> void:
@@ -198,88 +204,100 @@ func _exit_tree() -> void:
 	moves_guide_mesh = null
 
 
-func _setup_wrist_hud() -> void:
+func _setup_screen_hud_layer() -> void:
+	if _screen_hud_layer and is_instance_valid(_screen_hud_layer):
+		return
+	_screen_hud_layer = CanvasLayer.new()
+	_screen_hud_layer.name = "PlayerScreenHudLayer"
+	_screen_hud_layer.layer = 40
+	add_child(_screen_hud_layer)
+
+	var root := Control.new()
+	root.name = "ScreenHudRoot"
+	root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_screen_hud_layer.add_child(root)
+
+	_screen_hud_layout = Control.new()
+	_screen_hud_layout.name = "HUDLayout"
+	_screen_hud_layout.anchor_left = 0.0
+	_screen_hud_layout.anchor_top = 1.0
+	_screen_hud_layout.anchor_right = 0.0
+	_screen_hud_layout.anchor_bottom = 1.0
+	_screen_hud_layout.offset_left = 18.0
+	_screen_hud_layout.offset_top = -SCREEN_HUD_SIZE.y - 18.0
+	_screen_hud_layout.offset_right = SCREEN_HUD_SIZE.x + 18.0
+	_screen_hud_layout.offset_bottom = -18.0
+	_screen_hud_layout.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(_screen_hud_layout)
+
+
+func _finalize_screen_hud() -> void:
+	is_wrist_mode = false
+	wrist_hud_scale = 0.0
+	_corner_hud_ready = true
+	# Nunca reparentar a cámara ni mostrar mesh 3D (rompe inmersión / se pega al brazo)
 	if hud_mesh and is_instance_valid(hud_mesh):
-		hud_mesh.top_level = true
-		hud_mesh.scale = Vector3.ZERO
 		hud_mesh.visible = false
-		wrist_hud_scale = 0.0
+		hud_mesh.scale = Vector3.ZERO
 	if sub_viewport and is_instance_valid(sub_viewport):
 		sub_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
-
-	is_wrist_mode = true
 	set_process(true)
 	_connect_gesture_signals()
-	print("[VRHUD] HUD holográfico montado exitosamente en muñeca/palma izquierda.")
+	print("[VRHUD] Micro-HUD del jugador fijo en pantalla (CanvasLayer abajo-izquierda).")
 
 
-## Actualiza posiciones en caché de muñeca/palma izquierda (Zero Allocations por frame)
-func _update_left_wrist_and_palm_cache() -> bool:
-	if _cached_xr_origin == null or not is_instance_valid(_cached_xr_origin) or not _cached_xr_origin.is_inside_tree():
-		_cached_xr_origin = get_node_or_null("/root/cell_games_arena/Player_XROrigin3D") as XROrigin3D
-		if not _cached_xr_origin:
-			var tree: SceneTree = Engine.get_main_loop() as SceneTree
-			if tree and tree.current_scene:
-				_cached_xr_origin = tree.current_scene.find_child("Player_XROrigin3D", true, false) as XROrigin3D
-				if not _cached_xr_origin:
-					_cached_xr_origin = tree.current_scene.find_child("XROrigin3D", true, false) as XROrigin3D
-		_cached_left_ctrl = null
-	if not _cached_xr_origin:
-		return false
+func _anchor_hud_to_camera() -> bool:
+	# Compat: ya no ancla 3D. Solo marca listo el HUD de pantalla.
+	_finalize_screen_hud()
+	return true
 
-	# 1. Prioridad: Controlador izquierdo Quest Touch activo
-	if _cached_left_ctrl == null or not is_instance_valid(_cached_left_ctrl) or not _cached_left_ctrl.is_inside_tree():
-		_cached_left_ctrl = _cached_xr_origin.get_node_or_null("LeftHand") as XRController3D
-		if not _cached_left_ctrl:
-			_cached_left_ctrl = _cached_xr_origin.find_child("LeftHand", true, false) as XRController3D
 
-	if _cached_left_ctrl and _cached_left_ctrl.get_is_active():
-		var l_basis: Basis = _cached_left_ctrl.global_transform.basis
-		var l_pos: Vector3 = _cached_left_ctrl.global_position
-		_wrist_pos_cache = l_pos + l_basis * Vector3(0.0, 0.05, 0.04)
-		_palm_pos_cache = l_pos + l_basis * Vector3(0.0, 0.08, 0.0)
-		return true
+func _connect_power_scan_signals() -> void:
+	if _power_scan_connected:
+		return
+	var tree: SceneTree = get_tree()
+	if tree == null:
+		return
+	var lockon: Node = tree.root.find_child("KiSenseAndLockOn", true, false)
+	if lockon == null:
+		return
+	if lockon.has_signal("power_scan_presented") and not lockon.power_scan_presented.is_connected(_on_power_scan_presented):
+		lockon.power_scan_presented.connect(_on_power_scan_presented)
+	if lockon.has_signal("target_locked_state_changed") and not lockon.target_locked_state_changed.is_connected(_on_target_locked_state_changed):
+		lockon.target_locked_state_changed.connect(_on_target_locked_state_changed)
+	_power_scan_connected = true
 
-	# 2. Fallback: OpenXR Hand Tracking nativo si el mando físico no está activo
-	var left_tracker: XRHandTracker = XRServer.get_tracker("/user/hand_tracker/left") as XRHandTracker
-	if left_tracker:
-		var flags_wrist: int = left_tracker.get_hand_joint_flags(XRHandTracker.HAND_JOINT_WRIST)
-		var flags_palm: int = left_tracker.get_hand_joint_flags(XRHandTracker.HAND_JOINT_PALM)
-		var has_w: bool = (flags_wrist & XRHandTracker.HAND_JOINT_FLAG_POSITION_VALID) != 0
-		var has_p: bool = (flags_palm & XRHandTracker.HAND_JOINT_FLAG_POSITION_VALID) != 0
-		if has_w or has_p:
-			var w_local: Vector3 = left_tracker.get_hand_joint_transform(XRHandTracker.HAND_JOINT_WRIST).origin if has_w else left_tracker.get_hand_joint_transform(XRHandTracker.HAND_JOINT_PALM).origin
-			var p_local: Vector3 = left_tracker.get_hand_joint_transform(XRHandTracker.HAND_JOINT_PALM).origin if has_p else w_local
-			var orig_xf: Transform3D = _cached_xr_origin.global_transform
-			_wrist_pos_cache = orig_xf * w_local
-			_palm_pos_cache = orig_xf * p_local
-			return true
 
-	# 3. Fallback final si existe nodo LeftHand pero aún sin tracking activo
-	if _cached_left_ctrl:
-		var fallback_pos: Vector3 = _cached_left_ctrl.global_position
-		_wrist_pos_cache = fallback_pos + Vector3.UP * 0.05
-		_palm_pos_cache = fallback_pos + Vector3.UP * 0.08
-		return true
+func _on_power_scan_presented(readout: Dictionary) -> void:
+	var rival: String = String(readout.get("name", "RIVAL")).to_upper()
+	var bp_i: int = int(readout.get("bp", 0))
+	var ki_i: int = int(readout.get("ki", 0))
+	var ki_max_i: int = int(readout.get("ki_max", 100))
+	var mult: float = float(readout.get("mult", 1.0))
+	var mult_tag: String = (" x%.1f" % mult) if mult > 1.01 else ""
+	var scan_txt: String = "SCAN %s\nBP %s%s\nKI %d/%d" % [rival, _format_compact_bp(bp_i), mult_tag, ki_i, ki_max_i]
+	_scan_timer = POWER_SCAN_DURATION
+	if _scan_label and _scan_label.text != scan_txt:
+		_scan_label.text = scan_txt
+		_last_scan_text = scan_txt
+		_hud_dirty = true
+	if _scan_panel and not _scan_panel.visible:
+		_scan_panel.visible = true
+		_hud_dirty = true
 
-	return false
+
+func _on_target_locked_state_changed(is_locked: bool) -> void:
+	if is_locked:
+		return
+	_scan_timer = 0.0
+	if _scan_panel and _scan_panel.visible:
+		_scan_panel.visible = false
+		_hud_dirty = true
 
 
 func _reparent_to_camera_fallback() -> void:
-	var camera = get_viewport().get_camera_3d()
-	if camera:
-		if get_parent() != camera:
-			var old_parent = get_parent()
-			if old_parent:
-				old_parent.remove_child(self)
-			camera.add_child(self)
-		
-		# Posicionar flotando al centro-abajo en la periferia de la visión
-		position = Vector3(horizontal_offset, vertical_offset, -distance_from_camera)
-		rotation = Vector3(deg_to_rad(tilt_angle_degrees), 0, 0)
-		set_process(true)
-		_connect_gesture_signals()
-		print("[VRHUD] Fallback: HUD Dragon Ball Scouter asignado frente a la Cámara.")
+	_finalize_screen_hud()
 
 
 func _get_ui_tex(fn: String) -> Texture2D:
@@ -298,14 +316,19 @@ static func resolve_hex_portrait_path(char_name: String, form_name: String = "")
 
 
 # -----------------------------------------------------------------
-# CONSTRUCCIÓN DEL MICRO-HUD SCOUTER ZENKAI CON RETRATOS HEXAGONALES
+# CONSTRUCCIÓN DEL MICRO-HUD JUGADOR (esquina FOV, sin stats de rival)
+# -----------------------------------------------------------------
+# MICRO-HUD JUGADOR MINIMAL (pantalla fija, sin recuadro azul)
+# Layout mockup: hex + anillo KI | iconos supers
+#                 BP compacto
 # -----------------------------------------------------------------
 func _build_dragon_ball_hud() -> void:
-	var hud_layout = sub_viewport.get_node_or_null("HUDLayout")
-	if not hud_layout:
+	if _screen_hud_layout == null or not is_instance_valid(_screen_hud_layout):
+		_setup_screen_hud_layer()
+	var hud_layout: Control = _screen_hud_layout
+	if hud_layout == null:
 		return
 
-	# Limpiar elementos anteriores
 	for child in hud_layout.get_children():
 		child.queue_free()
 
@@ -319,517 +342,303 @@ func _build_dragon_ball_hud() -> void:
 	_enemy_hex_rect = null
 	_enemy_hex_halo = null
 	_rival_form_label = null
+	rival_scouter_label = null
+	ki_progress_bar = null
+	ki_text_label = null
+	_ki_ring = null
 	_cooldowns_panel = null
+	super_cooldowns_label = null
+	_power_slots_hbox = null
+	_power_slot_icons.clear()
+	_power_slot_overlays.clear()
 	_transform_hint_panel = null
 	_transform_hint_style = null
 	_threshold_icons.clear()
+	threshold_labels.clear()
+	_scan_panel = null
+	_scan_label = null
+	scouter_panel = null
+	_scouter_panel_style = null
+	player_badge_label = null
 
-	# 1. Panel Principal de Cristal Scouter Zenkai (780x480)
-	scouter_panel = Panel.new()
-	scouter_panel.name = "ScouterGlassPanel"
-	scouter_panel.set_anchors_preset(Control.PRESET_FULL_RECT)
-	scouter_panel.offset_left = 10
-	scouter_panel.offset_top = 10
-	scouter_panel.offset_right = -10
-	scouter_panel.offset_bottom = -10
+	var root_box := VBoxContainer.new()
+	root_box.name = "MinimalPlayerHud"
+	root_box.set_anchors_preset(Control.PRESET_FULL_RECT)
+	root_box.alignment = BoxContainer.ALIGNMENT_END
+	root_box.add_theme_constant_override("separation", 4)
+	root_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hud_layout.add_child(root_box)
 
-	var panel_style := StyleBoxFlat.new()
-	panel_style.bg_color = Color(0.014, 0.036, 0.068, 0.90)
-	panel_style.border_width_left = 3
-	panel_style.border_width_top = 3
-	panel_style.border_width_right = 3
-	panel_style.border_width_bottom = 3
-	panel_style.border_color = Color(0.0, 0.92, 0.68, 0.90)
-	panel_style.corner_radius_top_left = 22
-	panel_style.corner_radius_top_right = 22
-	panel_style.corner_radius_bottom_left = 22
-	panel_style.corner_radius_bottom_right = 22
-	panel_style.shadow_size = 10
-	panel_style.shadow_color = Color(0.0, 0.72, 1.0, 0.35)
-	panel_style.set_content_margin_all(16)
-	_scouter_panel_style = panel_style
-	scouter_panel.add_theme_stylebox_override("panel", panel_style)
-	hud_layout.add_child(scouter_panel)
+	# Pill de estado (acercamiento melee, etc.): texto con outline, casi sin caja
+	status_pill_panel = PanelContainer.new()
+	status_pill_panel.name = "StatusPillPanel"
+	status_pill_style = StyleBoxFlat.new()
+	status_pill_style.bg_color = Color(0.0, 0.0, 0.0, 0.18)
+	status_pill_style.border_width_left = 0
+	status_pill_style.border_width_top = 0
+	status_pill_style.border_width_right = 0
+	status_pill_style.border_width_bottom = 0
+	status_pill_style.corner_radius_top_left = 6
+	status_pill_style.corner_radius_top_right = 6
+	status_pill_style.corner_radius_bottom_left = 6
+	status_pill_style.corner_radius_bottom_right = 6
+	status_pill_style.content_margin_left = 6
+	status_pill_style.content_margin_right = 6
+	status_pill_style.content_margin_top = 1
+	status_pill_style.content_margin_bottom = 1
+	status_pill_panel.add_theme_stylebox_override("panel", status_pill_style)
+	status_pill_panel.visible = false
+	root_box.add_child(status_pill_panel)
 
-	var radar_bg := TextureRect.new()
-	radar_bg.name = "ScouterRadarWatermark"
-	radar_bg.set_anchors_preset(Control.PRESET_FULL_RECT)
-	radar_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	radar_bg.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	radar_bg.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	radar_bg.texture = _get_ui_tex("scouter_radar.png")
-	radar_bg.modulate = Color(0.18, 0.95, 0.74, 0.13)
-	scouter_panel.add_child(radar_bg)
+	status_pill_label = Label.new()
+	status_pill_label.text = ""
+	var pill_set := LabelSettings.new()
+	pill_set.font_size = 15
+	pill_set.font_color = Color(1.0, 0.78, 0.28)
+	pill_set.outline_size = 4
+	pill_set.outline_color = Color(0.0, 0.0, 0.0, 0.95)
+	status_pill_label.label_settings = pill_set
+	status_pill_panel.add_child(status_pill_label)
 
-	var main_vbox := VBoxContainer.new()
-	main_vbox.set_anchors_preset(Control.PRESET_FULL_RECT)
-	main_vbox.alignment = BoxContainer.ALIGNMENT_CENTER
-	main_vbox.add_theme_constant_override("separation", 8)
-	scouter_panel.add_child(main_vbox)
+	var row := HBoxContainer.new()
+	row.name = "PortraitAndPowersRow"
+	row.alignment = BoxContainer.ALIGNMENT_BEGIN
+	row.add_theme_constant_override("separation", 8)
+	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root_box.add_child(row)
 
-	# BLOQUE 1: Cabecera Scouter con retratos hexagonales (Jugador Izq | BP Central | Rival Der)
-	var header_plate := Control.new()
-	header_plate.name = "BattleHeaderPlate"
-	header_plate.custom_minimum_size = Vector2(0, 106)
-	main_vbox.add_child(header_plate)
+	var left_col := VBoxContainer.new()
+	left_col.alignment = BoxContainer.ALIGNMENT_CENTER
+	left_col.add_theme_constant_override("separation", 0)
+	left_col.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	row.add_child(left_col)
 
-	var header_obi := TextureRect.new()
-	header_obi.name = "HeaderObiAccent"
-	header_obi.set_anchors_preset(Control.PRESET_FULL_RECT)
-	header_obi.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	header_obi.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	header_obi.stretch_mode = TextureRect.STRETCH_SCALE
-	header_obi.texture = _get_ui_tex("info_obi.png")
-	header_obi.modulate = Color(0.20, 0.72, 1.0, 0.24)
-	header_plate.add_child(header_obi)
-
-	var header_hbox := HBoxContainer.new()
-	header_hbox.set_anchors_preset(Control.PRESET_FULL_RECT)
-	header_hbox.alignment = BoxContainer.ALIGNMENT_CENTER
-	header_hbox.add_theme_constant_override("separation", 12)
-	header_plate.add_child(header_hbox)
-
+	# Hex más grande + anillo KI grueso estilo mockup
 	var p_hex_stack := Control.new()
 	p_hex_stack.name = "PlayerHexStack"
-	p_hex_stack.custom_minimum_size = Vector2(102, 102)
-	header_hbox.add_child(p_hex_stack)
+	p_hex_stack.custom_minimum_size = Vector2(128, 128)
+	p_hex_stack.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	left_col.add_child(p_hex_stack)
+
+	_ki_ring = TextureProgressBar.new()
+	_ki_ring.name = "PlayerKiRing"
+	_ki_ring.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_ki_ring.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_ki_ring.max_value = 100.0
+	_ki_ring.value = 50.0
+	_ki_ring.fill_mode = TextureProgressBar.FILL_CLOCKWISE
+	_ki_ring.radial_initial_angle = 270.0
+	_ki_ring.radial_fill_degrees = 360.0
+	_ki_ring.nine_patch_stretch = true
+	_ki_ring.texture_under = _get_ui_tex("target_normal.png")
+	_ki_ring.texture_progress = _get_ui_tex("target_normal.png")
+	_ki_ring.tint_under = Color(0.05, 0.35, 0.45, 0.22)
+	_ki_ring.tint_progress = Color(0.20, 0.98, 1.0, 1.0)
+	p_hex_stack.add_child(_ki_ring)
 
 	_player_hex_halo = TextureRect.new()
 	_player_hex_halo.name = "PlayerHexHalo"
 	_player_hex_halo.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_player_hex_halo.offset_left = 8
+	_player_hex_halo.offset_top = 8
+	_player_hex_halo.offset_right = -8
+	_player_hex_halo.offset_bottom = -8
 	_player_hex_halo.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_player_hex_halo.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	_player_hex_halo.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	_player_hex_halo.texture = _get_ui_tex("target_normal.png")
-	_player_hex_halo.modulate = Color(0.10, 0.92, 1.0, 0.72)
+	_player_hex_halo.modulate = Color(0.15, 0.95, 1.0, 0.55)
 	p_hex_stack.add_child(_player_hex_halo)
 
 	_player_hex_rect = TextureRect.new()
 	_player_hex_rect.name = "PlayerHexPortrait"
 	_player_hex_rect.set_anchors_preset(Control.PRESET_FULL_RECT)
-	_player_hex_rect.offset_left = 8
-	_player_hex_rect.offset_top = 8
-	_player_hex_rect.offset_right = -8
-	_player_hex_rect.offset_bottom = -8
+	_player_hex_rect.offset_left = 22
+	_player_hex_rect.offset_top = 22
+	_player_hex_rect.offset_right = -22
+	_player_hex_rect.offset_bottom = -22
 	_player_hex_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_player_hex_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	_player_hex_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	_player_hex_rect.texture = _get_ui_tex("hex_vegeta_base.png")
 	p_hex_stack.add_child(_player_hex_rect)
 
-	var center_vbox := VBoxContainer.new()
-	center_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	center_vbox.alignment = BoxContainer.ALIGNMENT_CENTER
-	center_vbox.add_theme_constant_override("separation", 2)
-	header_hbox.add_child(center_vbox)
-
-	var center_top := HBoxContainer.new()
-	center_top.add_theme_constant_override("separation", 8)
-	center_vbox.add_child(center_top)
-
 	player_badge_label = Label.new()
-	player_badge_label.text = "VEGETA · BASE"
+	player_badge_label.visible = false
+	player_badge_label.text = ""
 	var p_settings := LabelSettings.new()
-	p_settings.font_size = 24
+	p_settings.font_size = 12
 	p_settings.font_color = Color(0.0, 0.92, 1.0)
-	p_settings.outline_size = 4
-	p_settings.outline_color = Color(0.0, 0.0, 0.0, 0.95)
-	p_settings.shadow_size = 3
-	p_settings.shadow_color = Color(0, 0, 0, 0.95)
 	player_badge_label.label_settings = p_settings
-	player_badge_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	center_top.add_child(player_badge_label)
-
-	var header_spacer := Control.new()
-	header_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	center_top.add_child(header_spacer)
-
-	var diff_pill := PanelContainer.new()
-	var diff_style := StyleBoxFlat.new()
-	diff_style.bg_color = Color(0.03, 0.08, 0.12, 0.85)
-	diff_style.border_width_left = 1
-	diff_style.border_width_top = 1
-	diff_style.border_width_right = 1
-	diff_style.border_width_bottom = 1
-	diff_style.border_color = Color(0.22, 0.72, 0.88, 0.55)
-	diff_style.corner_radius_top_left = 8
-	diff_style.corner_radius_top_right = 8
-	diff_style.corner_radius_bottom_left = 8
-	diff_style.corner_radius_bottom_right = 8
-	diff_style.content_margin_left = 8
-	diff_style.content_margin_right = 8
-	diff_style.content_margin_top = 2
-	diff_style.content_margin_bottom = 2
-	diff_pill.add_theme_stylebox_override("panel", diff_style)
-	center_top.add_child(diff_pill)
-
-	rival_scouter_label = Label.new()
-	rival_scouter_label.text = "+1.0K"
-	var r_settings := LabelSettings.new()
-	r_settings.font_size = 24
-	r_settings.font_color = Color(0.25, 1.0, 0.45)
-	r_settings.outline_size = 4
-	r_settings.outline_color = Color(0.0, 0.0, 0.0, 0.95)
-	r_settings.shadow_size = 3
-	r_settings.shadow_color = Color(0, 0, 0, 0.95)
-	rival_scouter_label.label_settings = r_settings
-	rival_scouter_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	diff_pill.add_child(rival_scouter_label)
+	left_col.add_child(player_badge_label)
 
 	bp_value_label = Label.new()
 	bp_value_label.text = "BP 10.0K"
+	bp_value_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	var bp_v_settings := LabelSettings.new()
-	bp_v_settings.font_size = 46
-	bp_v_settings.font_color = Color(0.18, 1.0, 0.48)
+	bp_v_settings.font_size = 28
+	bp_v_settings.font_color = Color(0.22, 1.0, 0.42)
 	bp_v_settings.outline_size = 5
-	bp_v_settings.outline_color = Color(0.0, 0.0, 0.0, 0.95)
-	bp_v_settings.shadow_size = 5
-	bp_v_settings.shadow_color = Color(0, 0, 0, 0.98)
+	bp_v_settings.outline_color = Color(0.0, 0.0, 0.0, 0.98)
+	bp_v_settings.shadow_size = 4
+	bp_v_settings.shadow_color = Color(0.0, 0.0, 0.0, 0.75)
 	bp_value_label.label_settings = bp_v_settings
-	bp_value_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	center_vbox.add_child(bp_value_label)
-
-	var rival_col := VBoxContainer.new()
-	rival_col.alignment = BoxContainer.ALIGNMENT_CENTER
-	rival_col.add_theme_constant_override("separation", 2)
-	header_hbox.add_child(rival_col)
-
-	var e_hex_stack := Control.new()
-	e_hex_stack.name = "EnemyHexStack"
-	e_hex_stack.custom_minimum_size = Vector2(78, 78)
-	rival_col.add_child(e_hex_stack)
-
-	_enemy_hex_halo = TextureRect.new()
-	_enemy_hex_halo.name = "EnemyHexHalo"
-	_enemy_hex_halo.set_anchors_preset(Control.PRESET_FULL_RECT)
-	_enemy_hex_halo.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_enemy_hex_halo.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	_enemy_hex_halo.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	_enemy_hex_halo.texture = _get_ui_tex("target_fight.png")
-	_enemy_hex_halo.modulate = Color(1.0, 0.34, 0.22, 0.70)
-	e_hex_stack.add_child(_enemy_hex_halo)
-
-	_enemy_hex_rect = TextureRect.new()
-	_enemy_hex_rect.name = "EnemyHexPortrait"
-	_enemy_hex_rect.set_anchors_preset(Control.PRESET_FULL_RECT)
-	_enemy_hex_rect.offset_left = 6
-	_enemy_hex_rect.offset_top = 6
-	_enemy_hex_rect.offset_right = -6
-	_enemy_hex_rect.offset_bottom = -6
-	_enemy_hex_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_enemy_hex_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	_enemy_hex_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	_enemy_hex_rect.texture = _get_ui_tex("hex_goku_base.png")
-	e_hex_stack.add_child(_enemy_hex_rect)
-
-	_rival_form_label = Label.new()
-	_rival_form_label.name = "RivalFormLabel"
-	_rival_form_label.text = "GOKU · BASE"
-	_rival_form_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	var rf_set := LabelSettings.new()
-	rf_set.font_size = 15
-	rf_set.font_color = Color(1.0, 0.78, 0.62)
-	rf_set.outline_size = 3
-	rf_set.outline_color = Color(0.0, 0.0, 0.0, 0.95)
-	_rival_form_label.label_settings = rf_set
-	rival_col.add_child(_rival_form_label)
-
-	# BLOQUE 2: Tubo de Energía Ki estilo Zenkai con indicador, brillo e ícono oficial
-	var ki_overlay := Control.new()
-	ki_overlay.custom_minimum_size = Vector2(0, 62)
-	main_vbox.add_child(ki_overlay)
-
-	ki_progress_bar = ProgressBar.new()
-	ki_progress_bar.set_anchors_preset(Control.PRESET_FULL_RECT)
-	ki_progress_bar.max_value = 100.0
-	ki_progress_bar.value = 50.0
-	ki_progress_bar.show_percentage = false
-
-	var bg_bar := StyleBoxFlat.new()
-	bg_bar.bg_color = Color(0.02, 0.05, 0.09, 0.92)
-	bg_bar.border_width_left = 2
-	bg_bar.border_width_top = 2
-	bg_bar.border_width_right = 2
-	bg_bar.border_width_bottom = 2
-	bg_bar.border_color = Color(0.18, 0.72, 0.92, 0.90)
-	bg_bar.corner_radius_top_left = 12
-	bg_bar.corner_radius_top_right = 12
-	bg_bar.corner_radius_bottom_left = 12
-	bg_bar.corner_radius_bottom_right = 12
-	ki_progress_bar.add_theme_stylebox_override("background", bg_bar)
-
-	var fill_bar := StyleBoxFlat.new()
-	fill_bar.bg_color = Color(0.0, 0.86, 1.0, 0.95)
-	fill_bar.corner_radius_top_left = 12
-	fill_bar.corner_radius_top_right = 12
-	fill_bar.corner_radius_bottom_left = 12
-	fill_bar.corner_radius_bottom_right = 12
-	ki_progress_bar.add_theme_stylebox_override("fill", fill_bar)
-	ki_overlay.add_child(ki_progress_bar)
-
-	var ind_rect := TextureRect.new()
-	ind_rect.set_anchors_preset(Control.PRESET_FULL_RECT)
-	ind_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	ind_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	ind_rect.stretch_mode = TextureRect.STRETCH_SCALE
-	ind_rect.texture = _get_ui_tex("indicator_base.png")
-	ind_rect.modulate = Color(0.35, 0.68, 0.90, 0.22)
-	ki_overlay.add_child(ind_rect)
-
-	var specular_strip := ColorRect.new()
-	specular_strip.anchor_left = 0.01
-	specular_strip.anchor_right = 0.99
-	specular_strip.anchor_top = 0.06
-	specular_strip.anchor_bottom = 0.28
-	specular_strip.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	specular_strip.color = Color(1.0, 1.0, 1.0, 0.14)
-	ki_overlay.add_child(specular_strip)
-
-	var ki_icon := TextureRect.new()
-	ki_icon.name = "KiTubeIcon"
-	ki_icon.anchor_top = 0.5
-	ki_icon.anchor_bottom = 0.5
-	ki_icon.offset_left = 10.0
-	ki_icon.offset_top = -14.0
-	ki_icon.offset_right = 38.0
-	ki_icon.offset_bottom = 14.0
-	ki_icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	ki_icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	ki_icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	ki_icon.texture = _get_ui_tex("icon_ki_blast.png")
-	ki_icon.modulate = Color(0.75, 0.98, 1.0, 0.95)
-	ki_overlay.add_child(ki_icon)
-
-	# Marca de corte 15 Ki (Z-Vanish)
-	var tick_vanish := ColorRect.new()
-	tick_vanish.anchor_left = 0.15
-	tick_vanish.anchor_right = 0.15
-	tick_vanish.anchor_top = 0.0
-	tick_vanish.anchor_bottom = 1.0
-	tick_vanish.offset_left = -2.0
-	tick_vanish.offset_right = 2.0
-	tick_vanish.offset_top = 4.0
-	tick_vanish.offset_bottom = -4.0
-	tick_vanish.color = Color(1.0, 0.85, 0.20, 0.92)
-	ki_overlay.add_child(tick_vanish)
-
-	# Marca de corte 30 Ki (Super Poder)
-	var tick_super := ColorRect.new()
-	tick_super.anchor_left = 0.30
-	tick_super.anchor_right = 0.30
-	tick_super.anchor_top = 0.0
-	tick_super.anchor_bottom = 1.0
-	tick_super.offset_left = -2.0
-	tick_super.offset_right = 2.0
-	tick_super.offset_top = 4.0
-	tick_super.offset_bottom = -4.0
-	tick_super.color = Color(0.90, 0.98, 1.0, 0.88)
-	ki_overlay.add_child(tick_super)
+	left_col.add_child(bp_value_label)
 
 	ki_text_label = Label.new()
-	ki_text_label.set_anchors_preset(Control.PRESET_FULL_RECT)
-	ki_text_label.text = "KI 50%"
-	ki_text_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	ki_text_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	var ki_t_settings := LabelSettings.new()
-	ki_t_settings.font_size = 30
-	ki_t_settings.font_color = Color(1.0, 1.0, 1.0)
-	ki_t_settings.outline_size = 5
-	ki_t_settings.outline_color = Color(0.0, 0.0, 0.0, 0.94)
-	ki_t_settings.shadow_size = 4
-	ki_t_settings.shadow_color = Color(0.0, 0.0, 0.0, 0.95)
-	ki_text_label.label_settings = ki_t_settings
-	ki_overlay.add_child(ki_text_label)
+	ki_text_label.visible = false
+	ki_text_label.text = ""
+	left_col.add_child(ki_text_label)
 
-	# BLOQUE 3: Fila inferior -> 4 insignias triangulares de umbral (25/50/75/MAX) + pill dinámico
-	var bottom_hbox := HBoxContainer.new()
-	bottom_hbox.add_theme_constant_override("separation", 8)
-	bottom_hbox.custom_minimum_size = Vector2(0, 50)
-	main_vbox.add_child(bottom_hbox)
-
+	var thresh_row := HBoxContainer.new()
+	thresh_row.visible = false
+	thresh_row.add_theme_constant_override("separation", 2)
+	left_col.add_child(thresh_row)
 	var thresh_texts: Array[String] = ["25", "50", "75", "MAX"]
 	var base_b_tex: Texture2D = _get_ui_tex("alert_base_b.png")
-	threshold_labels.clear()
 	for i in range(4):
 		var slot := Control.new()
-		slot.custom_minimum_size = Vector2(42, 44)
-		bottom_hbox.add_child(slot)
-
+		slot.custom_minimum_size = Vector2(28, 28)
+		thresh_row.add_child(slot)
 		var t_ico := TextureRect.new()
-		t_ico.anchor_left = 0.5
-		t_ico.anchor_right = 0.5
-		t_ico.anchor_top = 0.5
-		t_ico.anchor_bottom = 0.5
-		t_ico.offset_left = -13.0
-		t_ico.offset_top = -17.0
-		t_ico.offset_right = 13.0
-		t_ico.offset_bottom = 17.0
+		t_ico.set_anchors_preset(Control.PRESET_FULL_RECT)
 		t_ico.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		t_ico.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 		t_ico.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 		t_ico.texture = base_b_tex
-		t_ico.modulate = Color(0.75, 0.85, 0.95, 0.42)
 		slot.add_child(t_ico)
 		_threshold_icons.append(t_ico)
-
 		var t_lbl := Label.new()
 		t_lbl.set_anchors_preset(Control.PRESET_FULL_RECT)
 		t_lbl.text = thresh_texts[i]
 		t_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		t_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 		var t_set := LabelSettings.new()
-		t_set.font_size = 15
+		t_set.font_size = 10
 		t_set.font_color = Color(0.75, 0.88, 0.95, 0.85)
-		t_set.outline_size = 3
-		t_set.outline_color = Color(0.0, 0.0, 0.0, 0.95)
 		t_lbl.label_settings = t_set
 		slot.add_child(t_lbl)
 		threshold_labels.append(t_lbl)
 
-	var bottom_spacer := Control.new()
-	bottom_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	bottom_hbox.add_child(bottom_spacer)
+	# Iconos circulares a la derecha del hex (como mockup)
+	var powers_col := VBoxContainer.new()
+	powers_col.alignment = BoxContainer.ALIGNMENT_CENTER
+	powers_col.add_theme_constant_override("separation", 8)
+	powers_col.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	row.add_child(powers_col)
 
-	status_pill_panel = PanelContainer.new()
-	status_pill_panel.name = "StatusPillPanel"
-	status_pill_style = StyleBoxFlat.new()
-	status_pill_style.bg_color = Color(0.12, 0.04, 0.04, 0.88)
-	status_pill_style.border_width_left = 2
-	status_pill_style.border_width_top = 2
-	status_pill_style.border_width_right = 2
-	status_pill_style.border_width_bottom = 2
-	status_pill_style.border_color = Color(1.0, 0.85, 0.2, 0.9)
-	status_pill_style.corner_radius_top_left = 14
-	status_pill_style.corner_radius_top_right = 14
-	status_pill_style.corner_radius_bottom_left = 14
-	status_pill_style.corner_radius_bottom_right = 14
-	status_pill_style.content_margin_left = 14
-	status_pill_style.content_margin_right = 14
-	status_pill_style.content_margin_top = 4
-	status_pill_style.content_margin_bottom = 4
-	status_pill_panel.add_theme_stylebox_override("panel", status_pill_style)
-	status_pill_panel.visible = false
-	bottom_hbox.add_child(status_pill_panel)
+	_cooldowns_panel = PanelContainer.new()
+	_cooldowns_panel.name = "PowerIconsPanel"
+	_cooldowns_panel.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
+	_cooldowns_panel.visible = false
+	powers_col.add_child(_cooldowns_panel)
 
-	status_pill_label = Label.new()
-	status_pill_label.text = ""
-	var pill_set := LabelSettings.new()
-	pill_set.font_size = 24
-	pill_set.font_color = Color(1.0, 0.90, 0.25)
-	pill_set.outline_size = 3
-	pill_set.outline_color = Color(0.0, 0.0, 0.0, 0.95)
-	pill_set.shadow_size = 3
-	pill_set.shadow_color = Color(0.0, 0.0, 0.0, 0.95)
-	status_pill_label.label_settings = pill_set
-	status_pill_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	status_pill_panel.add_child(status_pill_label)
+	_power_slots_hbox = HBoxContainer.new()
+	_power_slots_hbox.alignment = BoxContainer.ALIGNMENT_CENTER
+	_power_slots_hbox.add_theme_constant_override("separation", 8)
+	_cooldowns_panel.add_child(_power_slots_hbox)
 
-	# BLOQUE 4: Franja dedicada de Bonos Dramáticos Activos / Permanentes
+	super_cooldowns_label = Label.new()
+	super_cooldowns_label.visible = false
+	_cooldowns_panel.add_child(super_cooldowns_label)
+
+	for _i in range(4):
+		var pslot := Control.new()
+		pslot.custom_minimum_size = Vector2(48, 48)
+		_power_slots_hbox.add_child(pslot)
+		# Disco semitransparente detrás del icono (look circular del mockup)
+		var disc := ColorRect.new()
+		disc.set_anchors_preset(Control.PRESET_FULL_RECT)
+		disc.offset_left = 2
+		disc.offset_top = 2
+		disc.offset_right = -2
+		disc.offset_bottom = -2
+		disc.color = Color(0.04, 0.12, 0.18, 0.55)
+		disc.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		pslot.add_child(disc)
+		var ico := TextureRect.new()
+		ico.set_anchors_preset(Control.PRESET_FULL_RECT)
+		ico.offset_left = 6
+		ico.offset_top = 6
+		ico.offset_right = -6
+		ico.offset_bottom = -6
+		ico.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		ico.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		ico.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		ico.texture = _get_ui_tex("icon_burst.png")
+		ico.modulate = Color(0.85, 0.98, 1.0, 1.0)
+		pslot.add_child(ico)
+		_power_slot_icons.append(ico)
+		var ov := Label.new()
+		ov.set_anchors_preset(Control.PRESET_FULL_RECT)
+		ov.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		ov.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		ov.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var ov_set := LabelSettings.new()
+		ov_set.font_size = 15
+		ov_set.font_color = Color(1.0, 0.92, 0.35)
+		ov_set.outline_size = 3
+		ov_set.outline_color = Color(0.0, 0.0, 0.0, 0.95)
+		ov.label_settings = ov_set
+		ov.text = ""
+		pslot.add_child(ov)
+		_power_slot_overlays.append(ov)
+		pslot.visible = false
+
+	_scan_panel = PanelContainer.new()
+	_scan_panel.name = "PowerScanPanel"
+	_scan_panel.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
+	_scan_panel.visible = false
+	root_box.add_child(_scan_panel)
+
+	_scan_label = Label.new()
+	_scan_label.name = "PowerScanLabel"
+	_scan_label.text = ""
+	_scan_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+	var scan_set := LabelSettings.new()
+	scan_set.font_size = 18
+	scan_set.font_color = Color(0.45, 1.0, 0.70)
+	scan_set.outline_size = 4
+	scan_set.outline_color = Color(0.0, 0.0, 0.0, 0.95)
+	_scan_label.label_settings = scan_set
+	_scan_panel.add_child(_scan_label)
+
 	dramatic_bonus_panel = PanelContainer.new()
 	dramatic_bonus_panel.name = "DramaticBonusPanel"
-	var d_style := StyleBoxFlat.new()
-	d_style.bg_color = Color(0.04, 0.09, 0.14, 0.88)
-	d_style.border_width_left = 2
-	d_style.border_width_top = 2
-	d_style.border_width_right = 2
-	d_style.border_width_bottom = 2
-	d_style.border_color = Color(1.0, 0.85, 0.25, 0.92)
-	d_style.corner_radius_top_left = 10
-	d_style.corner_radius_top_right = 10
-	d_style.corner_radius_bottom_left = 10
-	d_style.corner_radius_bottom_right = 10
-	d_style.content_margin_left = 12
-	d_style.content_margin_right = 12
-	d_style.content_margin_top = 4
-	d_style.content_margin_bottom = 4
-	dramatic_bonus_panel.add_theme_stylebox_override("panel", d_style)
+	dramatic_bonus_panel.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
 	dramatic_bonus_panel.visible = false
-	main_vbox.add_child(dramatic_bonus_panel)
+	root_box.add_child(dramatic_bonus_panel)
 
 	dramatic_bonus_label = Label.new()
 	dramatic_bonus_label.name = "DramaticBonusLabel"
 	dramatic_bonus_label.text = ""
 	dramatic_bonus_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	var db_set := LabelSettings.new()
-	db_set.font_size = 20
+	db_set.font_size = 14
 	db_set.font_color = Color(1.0, 0.93, 0.45)
-	db_set.outline_size = 2
+	db_set.outline_size = 3
 	db_set.outline_color = Color(0.0, 0.0, 0.0, 0.95)
-	db_set.shadow_size = 3
-	db_set.shadow_color = Color(0.0, 0.0, 0.0, 0.95)
 	dramatic_bonus_label.label_settings = db_set
 	dramatic_bonus_panel.add_child(dramatic_bonus_label)
 
-	# BLOQUE 4.5: Cápsula de Cooldowns de Súper Poderes
-	_cooldowns_panel = PanelContainer.new()
-	_cooldowns_panel.name = "CooldownsPanel"
-	var cd_style := StyleBoxFlat.new()
-	cd_style.bg_color = Color(0.03, 0.06, 0.11, 0.84)
-	cd_style.border_width_left = 1
-	cd_style.border_width_top = 1
-	cd_style.border_width_right = 1
-	cd_style.border_width_bottom = 1
-	cd_style.border_color = Color(0.24, 0.72, 0.95, 0.55)
-	cd_style.corner_radius_top_left = 10
-	cd_style.corner_radius_top_right = 10
-	cd_style.corner_radius_bottom_left = 10
-	cd_style.corner_radius_bottom_right = 10
-	cd_style.content_margin_left = 10
-	cd_style.content_margin_right = 10
-	cd_style.content_margin_top = 3
-	cd_style.content_margin_bottom = 3
-	_cooldowns_panel.add_theme_stylebox_override("panel", cd_style)
-	_cooldowns_panel.visible = false
-	main_vbox.add_child(_cooldowns_panel)
-
-	super_cooldowns_label = Label.new()
-	super_cooldowns_label.name = "SuperCooldownsLabel"
-	super_cooldowns_label.text = ""
-	var scd_set := LabelSettings.new()
-	scd_set.font_size = 19
-	scd_set.font_color = Color(0.42, 0.92, 1.0)
-	scd_set.outline_size = 2
-	scd_set.outline_color = Color(0.0, 0.0, 0.0, 0.95)
-	scd_set.shadow_size = 3
-	scd_set.shadow_color = Color(0.0, 0.0, 0.0, 0.95)
-	super_cooldowns_label.label_settings = scd_set
-	_cooldowns_panel.add_child(super_cooldowns_label)
-
-	# BLOQUE 5: Cápsula de Transformación (bloqueo / desbloqueo al instante / forma máxima)
 	_transform_hint_panel = PanelContainer.new()
 	_transform_hint_panel.name = "TransformHintPanel"
-	_transform_hint_style = StyleBoxFlat.new()
-	_transform_hint_style.bg_color = Color(0.03, 0.07, 0.12, 0.84)
-	_transform_hint_style.border_width_left = 1
-	_transform_hint_style.border_width_top = 1
-	_transform_hint_style.border_width_right = 1
-	_transform_hint_style.border_width_bottom = 1
-	_transform_hint_style.border_color = Color(0.45, 0.62, 0.80, 0.55)
-	_transform_hint_style.corner_radius_top_left = 10
-	_transform_hint_style.corner_radius_top_right = 10
-	_transform_hint_style.corner_radius_bottom_left = 10
-	_transform_hint_style.corner_radius_bottom_right = 10
-	_transform_hint_style.content_margin_left = 10
-	_transform_hint_style.content_margin_right = 10
-	_transform_hint_style.content_margin_top = 3
-	_transform_hint_style.content_margin_bottom = 3
+	_transform_hint_style = StyleBoxEmpty.new()
 	_transform_hint_panel.add_theme_stylebox_override("panel", _transform_hint_style)
-	main_vbox.add_child(_transform_hint_panel)
+	_transform_hint_panel.visible = false
+	root_box.add_child(_transform_hint_panel)
 
 	transform_hint_label = Label.new()
 	transform_hint_label.name = "TransformHintLabel"
 	transform_hint_label.text = ""
 	transform_hint_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	var th_set := LabelSettings.new()
-	th_set.font_size = 20
-	th_set.font_color = Color(0.72, 0.80, 0.92)
-	th_set.outline_size = 2
+	th_set.font_size = 13
+	th_set.font_color = Color(0.85, 0.92, 1.0)
+	th_set.outline_size = 3
 	th_set.outline_color = Color(0.0, 0.0, 0.0, 0.95)
-	th_set.shadow_size = 3
-	th_set.shadow_color = Color(0.0, 0.0, 0.0, 0.95)
 	transform_hint_label.label_settings = th_set
 	_transform_hint_panel.add_child(transform_hint_label)
-
 
 func _connect_gesture_signals() -> void:
 	update_ki(ki_current, ki_max)
@@ -899,41 +708,27 @@ func _process(delta: float) -> void:
 	if _cached_camera == null or not is_instance_valid(_cached_camera) or not _cached_camera.is_inside_tree():
 		_cached_camera = get_viewport().get_camera_3d()
 
-	# Control Diegético del Micro-HUD en la Muñeca / Palma (KI, BP y Scouter Status)
-	if is_wrist_mode and is_instance_valid(hud_mesh):
-		var should_display: bool = false
+	# HUD fijo de pantalla: nunca reactivar el mesh 3D (brazo/visor espacial)
+	if not _corner_hud_ready:
+		_finalize_screen_hud()
+	if hud_mesh and is_instance_valid(hud_mesh) and hud_mesh.visible:
+		hud_mesh.visible = false
+		hud_mesh.scale = Vector3.ZERO
+	if not _power_scan_connected:
+		_connect_power_scan_signals()
+	_hud_dirty = false
 
-		if _update_left_wrist_and_palm_cache() and _cached_camera and is_instance_valid(_cached_camera):
-			var cam_pos: Vector3 = _cached_camera.global_position
-			var display_anchor: Vector3 = (_wrist_pos_cache + _palm_pos_cache) * 0.5
+	if _scan_timer > 0.0:
+		_scan_timer = maxf(_scan_timer - delta, 0.0)
+		if _scan_timer <= 0.0 and _scan_panel and _scan_panel.visible:
+			_scan_panel.visible = false
+			_hud_dirty = true
 
-			# Distancia euclídea del visor a la mano izquierda
-			var dist: float = display_anchor.distance_to(cam_pos)
-
-			# Vector hacia donde apunta la mirada del jugador
-			var cam_forward: Vector3 = -_cached_camera.global_transform.basis.z.normalized()
-			var dir_from_cam: Vector3 = (display_anchor - cam_pos).normalized()
-			var in_view: float = cam_forward.dot(dir_from_cam)
-
-			# Activación natural al mirar la mano/muñeca izquierda (8cm a 1.15m)
-			if in_view > 0.15 and dist >= 0.08 and dist <= 1.15 and display_anchor.y > (cam_pos.y - 1.15):
-				should_display = true
-
-			if should_display or wrist_hud_scale > 0.01:
-				var float_offset: Vector3 = Vector3.UP * 0.09 + (cam_pos - display_anchor).normalized() * 0.05
-				hud_mesh.global_position = display_anchor + float_offset
-				hud_mesh.look_at(cam_pos, Vector3.UP, true)
-
-		var target_scale: float = 1.0 if should_display else 0.0
-		wrist_hud_scale = move_toward(wrist_hud_scale, target_scale, delta * 6.5)
-		hud_mesh.scale = Vector3.ONE * wrist_hud_scale
-		hud_mesh.visible = (wrist_hud_scale > 0.02)
-		if sub_viewport and is_instance_valid(sub_viewport):
-			if not hud_mesh.visible:
-				sub_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
-			elif _hud_dirty:
-				sub_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
-				_hud_dirty = false
+	# Cache LeftHand para háptica de Ki bajo
+	if _cached_xr_origin == null or not is_instance_valid(_cached_xr_origin):
+		_cached_xr_origin = get_node_or_null("/root/cell_games_arena/Player_XROrigin3D") as XROrigin3D
+	if _cached_xr_origin and (_cached_left_ctrl == null or not is_instance_valid(_cached_left_ctrl)):
+		_cached_left_ctrl = _cached_xr_origin.get_node_or_null("LeftHand") as XRController3D
 
 	# Búsqueda dinámica única de la instancia del jugador
 	if player_instance == null or not is_instance_valid(player_instance):
@@ -1079,60 +874,66 @@ func _refresh_hex_portraits() -> void:
 				_player_hex_rect.texture = _get_ui_tex(p_hex)
 			_hud_dirty = true
 		if _player_hex_halo:
-			var p_halo_col := Color(0.10, 0.92, 1.0, 0.72)
+			var p_halo_col := Color(0.10, 0.92, 1.0, 0.35)
 			if p_tr and "aura_color" in p_tr:
 				var ac: Color = p_tr.aura_color
-				p_halo_col = Color(ac.r, ac.g, ac.b, 0.86)
+				p_halo_col = Color(ac.r, ac.g, ac.b, 0.42)
 			if _player_hex_halo.modulate != p_halo_col:
 				_player_hex_halo.modulate = p_halo_col
 				_hud_dirty = true
 
-	if enemy_instance and is_instance_valid(enemy_instance) and enemy_instance.get("character_data") != null:
-		var e_cd: Resource = enemy_instance.character_data
-		var e_name: String = String(e_cd.character_name)
-		var e_tr: Resource = enemy_instance.get("current_transformation")
-		var e_form: String = String(e_tr.form_name) if (e_tr and "form_name" in e_tr) else ""
-		var e_hex: String = resolve_hex_portrait_path(e_name, e_form)
-		if e_hex != _last_enemy_hex_path:
-			_last_enemy_hex_path = e_hex
-			if _enemy_hex_rect:
-				_enemy_hex_rect.texture = _get_ui_tex(e_hex)
+
+func _refresh_power_slots() -> void:
+	if not player_instance or not is_instance_valid(player_instance) or not player_instance.has_method("get_super_cooldown_slots"):
+		if _cooldowns_panel:
+			_cooldowns_panel.visible = false
+		return
+	var slots: Array = player_instance.get_super_cooldown_slots()
+	var visible_count: int = 0
+	for i in range(_power_slot_icons.size()):
+		var pslot: Control = _power_slot_icons[i].get_parent() as Control
+		if i >= slots.size():
+			if pslot:
+				pslot.visible = false
+			continue
+		var info: Dictionary = slots[i] as Dictionary
+		if pslot:
+			pslot.visible = true
+		visible_count += 1
+		var icon_fn: String = String(info.get("icon", "icon_burst.png"))
+		var tex: Texture2D = _get_ui_tex(icon_fn)
+		if tex and _power_slot_icons[i].texture != tex:
+			_power_slot_icons[i].texture = tex
 			_hud_dirty = true
-		var short_e: String = "GOKU" if "GOKU" in e_name.to_upper() else ("VEGETA" if "VEGETA" in e_name.to_upper() else e_name.to_upper().left(8))
-		var rf_txt: String = "%s · %s" % [short_e, e_form.to_upper() if not e_form.is_empty() else "BASE"]
-		if rf_txt != _last_rival_form_text:
-			_last_rival_form_text = rf_txt
-			if _rival_form_label:
-				_rival_form_label.text = rf_txt
+		var rem_cd: float = float(info.get("cd", 0.0))
+		var locked: bool = bool(info.get("locked", false))
+		var ready: bool = bool(info.get("ready", false))
+		var overlay: String = ""
+		var tint := Color(0.85, 0.98, 1.0, 1.0)
+		if rem_cd > 0.05:
+			overlay = "%.0f" % ceilf(rem_cd)
+			tint = Color(0.50, 0.55, 0.60, 0.60)
+		elif locked:
+			overlay = "🔒"
+			tint = Color(0.55, 0.55, 0.60, 0.45)
+		elif ready:
+			overlay = ""
+			tint = Color(0.90, 1.0, 1.0, 1.0)
+		if _power_slot_overlays[i].text != overlay:
+			_power_slot_overlays[i].text = overlay
 			_hud_dirty = true
-		if _enemy_hex_halo:
-			var e_halo_col := Color(1.0, 0.34, 0.22, 0.70)
-			if e_tr and "aura_color" in e_tr:
-				var eac: Color = e_tr.aura_color
-				e_halo_col = Color(eac.r, eac.g, eac.b, 0.84)
-			if _enemy_hex_halo.modulate != e_halo_col:
-				_enemy_hex_halo.modulate = e_halo_col
-				_hud_dirty = true
+		if _power_slot_icons[i].modulate != tint:
+			_power_slot_icons[i].modulate = tint
+			_hud_dirty = true
+	if _cooldowns_panel:
+		var should_show: bool = visible_count > 0
+		if _cooldowns_panel.visible != should_show:
+			_cooldowns_panel.visible = should_show
+			_hud_dirty = true
 
 
 func _update_dbz_hud_elements(delta: float) -> void:
 	_refresh_hex_portraits()
-
-	# 1. Actualizar diferencia compacta del Rival en el Scouter (dirty check)
-	if enemy_instance and is_instance_valid(enemy_instance) and rival_scouter_label:
-		var e_np: int = int(enemy_instance.current_np)
-		var p_np_comp: int = int(player_instance.current_np) if (player_instance and is_instance_valid(player_instance)) else e_np
-		var e_mult: float = enemy_instance.get_transformation_multiplier() if enemy_instance.has_method("get_transformation_multiplier") else 1.0
-		if e_np != _last_enemy_np_int or p_np_comp != _last_player_np_comp or absf(e_mult - _last_enemy_mult) > 0.05:
-			_last_enemy_np_int = e_np
-			_last_player_np_comp = p_np_comp
-			_last_enemy_mult = e_mult
-			var diff_bp: int = p_np_comp - e_np
-			var sign_d: String = "+" if diff_bp >= 0 else ""
-			rival_scouter_label.text = "%s%s" % [sign_d, _format_compact_bp(diff_bp)]
-			if rival_scouter_label.label_settings:
-				rival_scouter_label.label_settings.font_color = Color(0.25, 1.0, 0.45) if diff_bp >= 0 else Color(1.0, 0.35, 0.35)
-			_hud_dirty = true
 
 	# 2. Expiración del pill transitorio de acción
 	if _status_override_timer > 0.0:
@@ -1175,26 +976,24 @@ func _update_dbz_hud_elements(delta: float) -> void:
 		elif z_active:
 			var z_pill_txt: String = "⚡ ZENKAI COMEBACK" if z_comeback else "🔥 ZENKAI DOMINIO"
 			var col_z := Color(1.0, 0.65, 0.15) if z_comeback else Color(1.0, 0.45, 0.15)
-			if hud_mesh and hud_mesh.visible:
-				_pulse_redraw_accum += delta
-				if _pulse_redraw_accum >= 0.08 or state_changed:
-					zenkai_pulse_timer += _pulse_redraw_accum * 7.5
-					_pulse_redraw_accum = 0.0
-					var pulse_z: float = (sin(zenkai_pulse_timer) + 1.0) * 0.5
-					col_z = Color(1.0, 0.35 + pulse_z * 0.60, 0.12)
-					_apply_pill_appearance(z_pill_txt, col_z, col_z)
+			_pulse_redraw_accum += delta
+			if _pulse_redraw_accum >= 0.08 or state_changed:
+				zenkai_pulse_timer += _pulse_redraw_accum * 7.5
+				_pulse_redraw_accum = 0.0
+				var pulse_z: float = (sin(zenkai_pulse_timer) + 1.0) * 0.5
+				col_z = Color(1.0, 0.35 + pulse_z * 0.60, 0.12)
+				_apply_pill_appearance(z_pill_txt, col_z, col_z)
 			elif state_changed:
 				_apply_pill_appearance(z_pill_txt, col_z, col_z)
 		elif f_active:
 			var col_f := Color(1.0, 0.55, 0.15)
-			if hud_mesh and hud_mesh.visible:
-				_pulse_redraw_accum += delta
-				if _pulse_redraw_accum >= 0.08 or state_changed:
-					zenkai_pulse_timer += _pulse_redraw_accum * 6.5
-					_pulse_redraw_accum = 0.0
-					var pulse_f: float = (sin(zenkai_pulse_timer) + 1.0) * 0.5
-					col_f = Color(1.0, 0.35 + pulse_f * 0.45, 0.10)
-					_apply_pill_appearance("⚡ FURIA x2", col_f, col_f)
+			_pulse_redraw_accum += delta
+			if _pulse_redraw_accum >= 0.08 or state_changed:
+				zenkai_pulse_timer += _pulse_redraw_accum * 6.5
+				_pulse_redraw_accum = 0.0
+				var pulse_f: float = (sin(zenkai_pulse_timer) + 1.0) * 0.5
+				col_f = Color(1.0, 0.35 + pulse_f * 0.45, 0.10)
+				_apply_pill_appearance("⚡ FURIA x2", col_f, col_f)
 			elif state_changed:
 				_apply_pill_appearance("⚡ FURIA x2", col_f, col_f)
 		elif g_state == 1:
@@ -1229,14 +1028,12 @@ func _update_dbz_hud_elements(delta: float) -> void:
 			var p_tr_b: Resource = player_instance.get("current_transformation")
 			if z_active:
 				target_border = Color(1.0, 0.85, 0.15, 0.96)
-				if hud_mesh and hud_mesh.visible:
-					var p_z: float = (sin(zenkai_pulse_timer) + 1.0) * 0.5
-					target_border = Color(1.0, 0.65 + p_z * 0.30, 0.10, 0.98)
+				var p_z: float = (sin(zenkai_pulse_timer) + 1.0) * 0.5
+				target_border = Color(1.0, 0.65 + p_z * 0.30, 0.10, 0.98)
 			elif f_active:
 				target_border = Color(1.0, 0.42, 0.12, 0.94)
-				if hud_mesh and hud_mesh.visible:
-					var p_f: float = (sin(zenkai_pulse_timer) + 1.0) * 0.5
-					target_border = Color(1.0, 0.32 + p_f * 0.32, 0.08, 0.96)
+				var p_f: float = (sin(zenkai_pulse_timer) + 1.0) * 0.5
+				target_border = Color(1.0, 0.32 + p_f * 0.32, 0.08, 0.96)
 			elif p_tr_b and "aura_color" in p_tr_b:
 				var ac_b: Color = p_tr_b.aura_color
 				target_border = Color(ac_b.r, ac_b.g, ac_b.b, 0.92)
@@ -1244,19 +1041,12 @@ func _update_dbz_hud_elements(delta: float) -> void:
 				_scouter_panel_style.border_color = target_border
 				_hud_dirty = true
 
-		# 4.5 Indicador compacto de Cooldowns de Súper Poderes (actualizado cada 0.20s)
+		# 4.5 Iconos de Súper Poderes con cooldown (actualizado cada 0.20s)
 		_cd_hud_timer += delta
-		if super_cooldowns_label and player_instance.has_method("get_super_cooldowns_hud_text") and (_cd_hud_timer >= 0.20 or _last_cooldowns_hud_text == ""):
+		if _cd_hud_timer >= 0.20 or _last_cooldowns_hud_text == "":
 			_cd_hud_timer = 0.0
-			var cd_txt: String = player_instance.get_super_cooldowns_hud_text()
-			if cd_txt != _last_cooldowns_hud_text:
-				_last_cooldowns_hud_text = cd_txt
-				super_cooldowns_label.text = cd_txt
-				if _cooldowns_panel:
-					_cooldowns_panel.visible = (cd_txt != "")
-				if super_cooldowns_label.label_settings:
-					super_cooldowns_label.label_settings.font_color = Color(1.0, 0.72, 0.22) if ("⏳" in cd_txt or "⌛" in cd_txt) else Color(0.42, 0.92, 1.0)
-				_hud_dirty = true
+			_last_cooldowns_hud_text = "slots"
+			_refresh_power_slots()
 
 		# 5. Pista persistente de Transformación (desbloqueada / requisito / máxima)
 		if transform_hint_label and player_instance.has_method("get_next_transformation_status"):
@@ -1279,8 +1069,9 @@ func _update_dbz_hud_elements(delta: float) -> void:
 				transform_hint_label.text = hint_str
 				if transform_hint_label.label_settings:
 					transform_hint_label.label_settings.font_color = hint_col
-				if _transform_hint_style:
-					_transform_hint_style.border_color = Color(hint_col.r, hint_col.g, hint_col.b, 0.72)
+				# Mockup: sin marco; hint oculto por defecto (solo pill/scan llevan feedback)
+				if _transform_hint_panel:
+					_transform_hint_panel.visible = false
 				_hud_dirty = true
 
 
@@ -1398,25 +1189,31 @@ func update_ki(current: float, max_val: float) -> void:
 	_last_max_ki_int = max_int
 	_last_recharging = is_recharging
 	_hud_dirty = true
-	var percent: float = (current / max_val) * 100.0 if max_val > 0.0 else 0.0
+	var ratio: float = clampf(current / max_val, 0.0, 1.0) if max_val > 0.0 else 0.0
+	var percent: float = ratio * 100.0
 	if ki_text_label:
 		var bolt: String = " ⚡" if is_recharging else ""
 		if max_val > 105.0:
 			ki_text_label.text = "KI %d/%d%s" % [cur_int, max_int, bolt]
 		else:
 			ki_text_label.text = "KI %d%%%s" % [int(percent), bolt]
+	# Anillo KI neon (mockup): fill fuerte cerca de 100%, casi invisible cerca de 0%
+	if _ki_ring:
+		_ki_ring.max_value = 100.0
+		_ki_ring.value = percent
+		var ring_a: float = clampf(pow(ratio, 0.85), 0.0, 1.0)
+		if is_recharging:
+			_ki_ring.tint_progress = Color(1.0, 0.90, 0.28, 0.35 + ring_a * 0.65)
+		elif current < 15.0:
+			_ki_ring.tint_progress = Color(1.0, 0.32, 0.22, 0.15 + ring_a * 0.70)
+		else:
+			_ki_ring.tint_progress = Color(0.22, 0.98, 1.0, 0.20 + ring_a * 0.80)
+		_ki_ring.tint_under = Color(0.05, 0.30, 0.40, 0.08 + ring_a * 0.18)
+		if _player_hex_halo:
+			_player_hex_halo.modulate = Color(0.15, 0.95, 1.0, 0.18 + ring_a * 0.50)
 	if ki_progress_bar:
 		ki_progress_bar.max_value = max_val
 		ki_progress_bar.value = current
-
-		var fill = ki_progress_bar.get_theme_stylebox("fill")
-		if fill is StyleBoxFlat:
-			if is_recharging:
-				fill.bg_color = Color(1.0, 0.85, 0.2, 0.95) # Oro eléctrico al recargar
-			elif current < 15.0:
-				fill.bg_color = Color(1.0, 0.22, 0.22, 0.95) # Rojo crítico (< 15 Ki sin reserva Z-Vanish)
-			else:
-				fill.bg_color = Color(0.0, 0.86, 1.0, 0.95) # Cian estándar
 
 
 func update_power_level(current: float, max_val: float) -> void:
@@ -1862,5 +1659,7 @@ func refresh_for_character_swap() -> void:
 		_on_player_stats_changed(player_instance.current_ki, player_instance.current_np, player_instance.is_in_zenkai_state)
 	_refresh_hex_portraits()
 	_update_moves_guide_text(current_controller_mode)
+	if hud_mesh and is_instance_valid(hud_mesh):
+		hud_mesh.visible = false
 	if sub_viewport and is_instance_valid(sub_viewport):
-		sub_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+		sub_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED

@@ -2876,10 +2876,10 @@ func _shorten_power_hud_name(p_name: String) -> String:
 	return p_name.substr(0, 7)
 
 
-func get_super_cooldowns_hud_text() -> String:
+func get_super_cooldown_slots() -> Array[Dictionary]:
+	var slots: Array[Dictionary] = []
 	if not character_data or character_data.powers.is_empty():
-		return ""
-	var parts: Array[String] = []
+		return slots
 	var np_ratio: float = current_np / maxf(get_active_max_np(), 1.0)
 	for p in character_data.powers:
 		if p == null or String(p.gesture_trigger).to_lower() == "ki_blast":
@@ -2889,19 +2889,39 @@ func get_super_cooldowns_hud_text() -> String:
 			continue
 		if current_transformation and p.forbidden_transformations.has(current_transformation.form_name) and not is_in_zenkai_state:
 			continue
-		var short_n: String = _shorten_power_hud_name(p.power_name)
 		var rem_cd: float = get_power_cooldown_remaining(p.power_name)
 		var min_ratio: float = float(p.min_np_ratio) if p.get("min_np_ratio") != null else 0.0
+		var locked: bool = (not is_in_zenkai_state and current_transformation == null and min_ratio > 0.0 and np_ratio < min_ratio)
+		var icon_fn: String = "finisher_lv2.png" if bool(p.get("is_finisher")) else "icon_burst.png"
+		if "kamehameha" in String(p.power_name).to_lower() or "galick" in String(p.power_name).to_lower():
+			icon_fn = "icon_ki_blast.png"
+		slots.append({
+			"name": String(p.power_name),
+			"short": _shorten_power_hud_name(p.power_name),
+			"cd": rem_cd,
+			"ready": rem_cd <= 0.05 and not locked,
+			"locked": locked,
+			"icon": icon_fn
+		})
+		if slots.size() >= 4:
+			break
+	return slots
+
+
+func get_super_cooldowns_hud_text() -> String:
+	var slots: Array[Dictionary] = get_super_cooldown_slots()
+	if slots.is_empty():
+		return ""
+	var parts: Array[String] = []
+	for s in slots:
+		var short_n: String = String(s.get("short", ""))
+		var rem_cd: float = float(s.get("cd", 0.0))
 		if rem_cd > 0.05:
 			parts.append("%s:⌛%.0fs" % [short_n, ceilf(rem_cd)])
-		elif not is_in_zenkai_state and current_transformation == null and min_ratio > 0.0 and np_ratio < min_ratio:
+		elif bool(s.get("locked", false)):
 			parts.append("%s:🔒" % short_n)
 		else:
 			parts.append("%s:✓" % short_n)
-		if parts.size() >= 4:
-			break
-	if parts.is_empty():
-		return ""
 	var joined: String = " ".join(parts)
 	if global_super_recovery_timer > 0.05:
 		return "⏳%.1fs | %s" % [global_super_recovery_timer, joined]

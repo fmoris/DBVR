@@ -4695,20 +4695,20 @@ func _refresh_phase_timer(rem: float, total: float) -> void:
 	if not _phase_timer_fill or not is_instance_valid(_phase_timer_fill):
 		return
 	var frac: float = clampf(rem / maxf(total, 0.05), 0.02, 1.0)
-	_phase_timer_fill.scale = Vector3(frac * 0.38, 1.0, 1.0)
+	_phase_timer_fill.scale = Vector3(frac * 0.22, 1.0, 1.0)
 
 
 func _build_melee_ki_bar() -> void:
 	if _ki_bar_root and is_instance_valid(_ki_bar_root):
 		return
-	# Cine Anime Minimalista: barra Ki frente-a-frente fija al visor (visible a simple vista en Quest 3)
+	# Cine Anime Minimalista: solo KI del jugador (rival oculto; lectura vía escaneo Saiyan)
 	var use_visor: bool = melee_visor_anchor != null and is_instance_valid(melee_visor_anchor)
 	var hud_parent: Node3D = melee_visor_anchor if use_visor else (melee_boxes_anchor if (melee_boxes_anchor and is_instance_valid(melee_boxes_anchor)) else self)
 	if not hud_parent or not is_instance_valid(hud_parent):
 		return
 
 	_ki_bar_root = Node3D.new()
-	_ki_bar_root.name = "MeleeDoubleKiBar"
+	_ki_bar_root.name = "MeleePlayerKiBar"
 	if use_visor:
 		_ki_bar_root.position = Vector3(0.0, -0.32, -1.06)
 		_ki_bar_root.rotation_degrees = Vector3(-10.0, 0.0, 0.0)
@@ -4720,7 +4720,7 @@ func _build_melee_ki_bar() -> void:
 
 	var bg := MeshInstance3D.new()
 	var bg_q := QuadMesh.new()
-	bg_q.size = Vector2(0.62, 0.090)
+	bg_q.size = Vector2(0.40, 0.090)
 	bg.mesh = bg_q
 	var bg_mat := StandardMaterial3D.new()
 	bg_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
@@ -4731,13 +4731,13 @@ func _build_melee_ki_bar() -> void:
 	bg.material_override = bg_mat
 	_ki_bar_root.add_child(bg)
 
-	# Retratos hexagonales oficiales (Jugador Izq, Rival Der)
+	# Retrato hexagonal del jugador (centrado a la izquierda de la barra)
 	var hex_q := QuadMesh.new()
 	hex_q.size = Vector2(0.092, 0.092)
 	var p_hex := MeshInstance3D.new()
 	p_hex.name = "PlayerHexPortrait"
 	p_hex.mesh = hex_q
-	p_hex.position = Vector3(-0.262, 0.002, 0.003)
+	p_hex.position = Vector3(-0.145, 0.002, 0.003)
 	_player_hex_mat = StandardMaterial3D.new()
 	_player_hex_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_player_hex_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
@@ -4746,10 +4746,12 @@ func _build_melee_ki_bar() -> void:
 	p_hex.material_override = _player_hex_mat
 	_ki_bar_root.add_child(p_hex)
 
+	# Rival oculto: nodos conservados ocultos para no romper wiring legacy
 	var e_hex := MeshInstance3D.new()
 	e_hex.name = "EnemyHexPortrait"
 	e_hex.mesh = hex_q
-	e_hex.position = Vector3(0.262, 0.002, 0.003)
+	e_hex.position = Vector3(0.145, 0.002, 0.003)
+	e_hex.visible = false
 	_enemy_hex_mat = StandardMaterial3D.new()
 	_enemy_hex_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_enemy_hex_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
@@ -4758,24 +4760,22 @@ func _build_melee_ki_bar() -> void:
 	e_hex.material_override = _enemy_hex_mat
 	_ki_bar_root.add_child(e_hex)
 
-	# Fondos indicator_base oficiales detrás de ambas barras
 	var ind_tex: Texture2D = _get_ui_tex("indicator_base.png")
-	for side_x in [-0.105, 0.105]:
-		var trk := MeshInstance3D.new()
-		var tq := QuadMesh.new()
-		tq.size = Vector2(0.185, 0.024)
-		trk.mesh = tq
-		trk.position = Vector3(side_x, 0.008, 0.001)
-		var tmat := StandardMaterial3D.new()
-		tmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		tmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		tmat.no_depth_test = true
-		tmat.render_priority = 122
-		if ind_tex:
-			tmat.albedo_texture = ind_tex
-		tmat.albedo_color = Color(0.22, 0.30, 0.42, 0.85) if side_x < 0.0 else Color(0.35, 0.18, 0.18, 0.85)
-		trk.material_override = tmat
-		_ki_bar_root.add_child(trk)
+	var trk := MeshInstance3D.new()
+	var tq := QuadMesh.new()
+	tq.size = Vector2(0.22, 0.024)
+	trk.mesh = tq
+	trk.position = Vector3(0.035, 0.008, 0.001)
+	var tmat := StandardMaterial3D.new()
+	tmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	tmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	tmat.no_depth_test = true
+	tmat.render_priority = 122
+	if ind_tex:
+		tmat.albedo_texture = ind_tex
+	tmat.albedo_color = Color(0.22, 0.30, 0.42, 0.85)
+	trk.material_override = tmat
+	_ki_bar_root.add_child(trk)
 
 	_player_ki_fill = MeshInstance3D.new()
 	var p_q := QuadMesh.new()
@@ -4793,6 +4793,7 @@ func _build_melee_ki_bar() -> void:
 	var e_q := QuadMesh.new()
 	e_q.size = Vector2(1.0, 0.014)
 	_enemy_ki_fill.mesh = e_q
+	_enemy_ki_fill.visible = false
 	_enemy_ki_mat = StandardMaterial3D.new()
 	_enemy_ki_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_enemy_ki_mat.no_depth_test = true
@@ -4805,14 +4806,14 @@ func _build_melee_ki_bar() -> void:
 	var pt_q := QuadMesh.new()
 	pt_q.size = Vector2(1.0, 0.007)
 	_phase_timer_fill.mesh = pt_q
-	_phase_timer_fill.position = Vector3(0.0, -0.022, 0.002)
+	_phase_timer_fill.position = Vector3(0.035, -0.022, 0.002)
 	var pt_mat := StandardMaterial3D.new()
 	pt_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	pt_mat.no_depth_test = true
 	pt_mat.render_priority = 124
 	pt_mat.albedo_color = Color(1.0, 0.90, 0.24)
 	_phase_timer_fill.material_override = pt_mat
-	_phase_timer_fill.scale = Vector3(0.38, 1.0, 1.0)
+	_phase_timer_fill.scale = Vector3(0.22, 1.0, 1.0)
 	_ki_bar_root.add_child(_phase_timer_fill)
 
 	_ki_bar_label = Label3D.new()
@@ -4823,7 +4824,7 @@ func _build_melee_ki_bar() -> void:
 	_ki_bar_label.outline_modulate = Color(0.0, 0.0, 0.0, 0.95)
 	_ki_bar_label.no_depth_test = true
 	_ki_bar_label.render_priority = 125
-	_ki_bar_label.position = Vector3(0.0, 0.028, 0.003)
+	_ki_bar_label.position = Vector3(0.035, 0.028, 0.003)
 	_ki_bar_root.add_child(_ki_bar_label)
 
 	_ki_delta_label = Label3D.new()
@@ -4838,78 +4839,66 @@ func _build_melee_ki_bar() -> void:
 	_ki_delta_label.visible = false
 	_ki_bar_root.add_child(_ki_delta_label)
 
+	# HUD de melee oculto por inmersión: KI/BP viven en el micro-HUD fijo de pantalla + escaneo X
+	_ki_bar_root.visible = false
 	_refresh_melee_ki_bar()
 
 
 func _refresh_hex_portraits(p_node: Node3D, e_node: Node3D) -> void:
-	for entry in [[p_node, _player_hex_mat, true], [e_node, _enemy_hex_mat, false]]:
-		var f_n: Node3D = entry[0] as Node3D
-		var mat_h: StandardMaterial3D = entry[1] as StandardMaterial3D
-		var is_p_slot: bool = bool(entry[2])
-		if not f_n or not is_instance_valid(f_n) or not mat_h:
-			continue
-		var cdata: Variant = f_n.get("character_data")
-		var c_name: String = String(cdata.character_name) if (cdata and "character_name" in cdata) else ("Goku" if is_p_slot else "Vegeta")
-		var tr_res: Variant = f_n.get("current_transformation")
+	# Solo actualiza el hex del jugador; el rival permanece oculto en melee.
+	if p_node and is_instance_valid(p_node) and _player_hex_mat:
+		var cdata: Variant = p_node.get("character_data")
+		var c_name: String = String(cdata.character_name) if (cdata and "character_name" in cdata) else "Goku"
+		var tr_res: Variant = p_node.get("current_transformation")
 		var f_name: String = String(tr_res.form_name) if (tr_res and "form_name" in tr_res) else ""
 		var h_path: String = resolve_hex_portrait_path(c_name, f_name)
-		var prev_p: String = _last_p_hex_path if is_p_slot else _last_e_hex_path
-		if h_path != prev_p:
-			if is_p_slot:
-				_last_p_hex_path = h_path
-			else:
-				_last_e_hex_path = h_path
+		if h_path != _last_p_hex_path:
+			_last_p_hex_path = h_path
 			var tex_h: Texture2D = _get_ui_tex(h_path)
 			if tex_h:
-				mat_h.albedo_texture = tex_h
+				_player_hex_mat.albedo_texture = tex_h
+	# Mantener mat enemigo sin textura forzada visible (oculto)
+	if e_node:
+		pass
 
 
 func _refresh_melee_ki_bar() -> void:
 	if not _ki_bar_root or not is_instance_valid(_ki_bar_root):
 		return
+	# Mantener siempre oculto (stubs existen solo para wiring/tests)
+	if _ki_bar_root.visible:
+		_ki_bar_root.visible = false
 	var pair: Array[Node3D] = _get_player_and_ai()
 	var p_node: Node3D = pair[0] if pair[0] else attacker
 	var e_node: Node3D = pair[1] if pair[1] else defender
 	_refresh_hex_portraits(p_node, e_node)
 
 	var p_ki: float = float(p_node.get("current_ki")) if (p_node and is_instance_valid(p_node) and p_node.get("current_ki") != null) else 0.0
-	var e_ki: float = float(e_node.get("current_ki")) if (e_node and is_instance_valid(e_node) and e_node.get("current_ki") != null) else 0.0
 	var p_max: float = 100.0
-	var e_max: float = 100.0
 	if p_node and is_instance_valid(p_node) and p_node.has_method("get_max_ki"):
 		p_max = maxf(float(p_node.get_max_ki()), 1.0)
 	else:
 		var p_cd: Resource = p_node.get("character_data") if (p_node and is_instance_valid(p_node)) else null
 		if p_cd and "base_ki" in p_cd:
 			p_max = maxf(float(p_cd.base_ki), 1.0)
-	if e_node and is_instance_valid(e_node) and e_node.has_method("get_max_ki"):
-		e_max = maxf(float(e_node.get_max_ki()), 1.0)
-	else:
-		var e_cd: Resource = e_node.get("character_data") if (e_node and is_instance_valid(e_node)) else null
-		if e_cd and "base_ki" in e_cd:
-			e_max = maxf(float(e_cd.base_ki), 1.0)
 
 	var p_int: int = int(roundf(p_ki))
-	var e_int: int = int(roundf(e_ki))
 	var reserved_check: int = int(roundf(_declared_ki_reserved)) if (phase == DomePhase.ATTACK_RECORDING and _declared_ki_reserved > 0.0) else 0
-	if p_int == _last_shown_p_ki and e_int == _last_shown_e_ki and reserved_check == _last_reserved_ki_shown:
+	if p_int == _last_shown_p_ki and reserved_check == _last_reserved_ki_shown:
 		return
 	_last_shown_p_ki = p_int
-	_last_shown_e_ki = e_int
+	_last_shown_e_ki = -1
 	_last_reserved_ki_shown = reserved_check
 
 	var p_frac: float = clampf(p_ki / p_max, 0.0, 1.0)
-	var e_frac: float = clampf(e_ki / e_max, 0.0, 1.0)
-	var bar_half_w: float = 0.165
+	var bar_w: float = 0.20
 
 	if _player_ki_fill and is_instance_valid(_player_ki_fill):
-		var pw: float = maxf(p_frac * bar_half_w, 0.004)
+		var pw: float = maxf(p_frac * bar_w, 0.004)
 		_player_ki_fill.scale = Vector3(pw, 1.0, 1.0)
-		_player_ki_fill.position = Vector3(-0.022 - pw * 0.5, 0.008, 0.003)
+		_player_ki_fill.position = Vector3(-0.055 + pw * 0.5, 0.008, 0.003)
 	if _enemy_ki_fill and is_instance_valid(_enemy_ki_fill):
-		var ew: float = maxf(e_frac * bar_half_w, 0.004)
-		_enemy_ki_fill.scale = Vector3(ew, 1.0, 1.0)
-		_enemy_ki_fill.position = Vector3(0.022 + ew * 0.5, 0.008, 0.003)
+		_enemy_ki_fill.visible = false
 
 	var critical: bool = p_ki < 22.0
 	if _player_ki_mat:
@@ -4919,15 +4908,15 @@ func _refresh_melee_ki_bar() -> void:
 		if critical:
 			_ki_bar_label.modulate = Color(1.0, 0.30, 0.25)
 			if reserved_i > 0:
-				_ki_bar_label.text = "⚠️ %d(-%d) | %d" % [p_int, reserved_i, e_int]
+				_ki_bar_label.text = "⚠️ KI %d (-%d)" % [p_int, reserved_i]
 			else:
-				_ki_bar_label.text = "⚠️ %d   |   %d" % [p_int, e_int]
+				_ki_bar_label.text = "⚠️ KI %d" % p_int
 		else:
 			_ki_bar_label.modulate = Color(0.92, 0.98, 1.0)
 			if reserved_i > 0:
-				_ki_bar_label.text = "%d(-%d) | %d" % [p_int, reserved_i, e_int]
+				_ki_bar_label.text = "KI %d (-%d)" % [p_int, reserved_i]
 			else:
-				_ki_bar_label.text = "%d   |   %d" % [p_int, e_int]
+				_ki_bar_label.text = "KI %d" % p_int
 
 
 func _show_ki_delta_popup(fighter: Node3D, delta_ki: float) -> void:
