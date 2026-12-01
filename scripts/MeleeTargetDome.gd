@@ -1412,7 +1412,8 @@ func _update_sequential_target_highlights(skip_tint_zone_id: int = -1) -> void:
 				if int(hits[idx].get("zone_id", -1)) == z_id:
 					last_step_on_zone = idx + 1
 			if last_step_on_zone > 0:
-				step_lbl.text = "✓%d" % last_step_on_zone
+				var rem_on_zone: int = compute_remaining_attack_hits(max_allowed_hits, last_step_on_zone)
+				step_lbl.text = "%d" % rem_on_zone
 				step_lbl.modulate = Color(1.0, 0.95, 0.25, 1.0)
 				step_lbl.visible = true
 			else:
@@ -1571,40 +1572,17 @@ func _process_attack_recording(delta: float) -> void:
 			start_defense_phase()
 
 
-func _refresh_attack_counter_label(rem_hits: int) -> void:
+func _refresh_attack_counter_label(_rem_hits: int) -> void:
+	# Remaining hits live on zone step_label circles; keep this label hidden.
 	if not _attack_counter_label or not is_instance_valid(_attack_counter_label):
 		return
-	var show_cnt: bool = (phase == DomePhase.ATTACK_RECORDING) and attacker != null and is_instance_valid(attacker) and bool(attacker.get("is_player")) and rem_hits > 0
-	if not show_cnt:
-		_attack_counter_label.visible = false
-		_attack_counter_label.scale = Vector3.ONE
-		if _attack_counter_tween and is_instance_valid(_attack_counter_tween):
-			_attack_counter_tween.kill()
-			_attack_counter_tween = null
-		_last_shown_attack_rem = -1
-		return
-	_attack_counter_label.visible = true
-	if rem_hits == _last_shown_attack_rem:
-		return
-	var prev_rem: int = _last_shown_attack_rem
-	_last_shown_attack_rem = rem_hits
-	if rem_hits == 1:
-		_attack_counter_label.text = "1 ¡ULTIMO!"
-		_attack_counter_label.modulate = Color(1.0, 0.38, 0.16, 1.0)
-	elif rem_hits == max_allowed_hits:
-		_attack_counter_label.text = "%d GOLPES" % rem_hits
-		_attack_counter_label.modulate = Color(1.0, 0.92, 0.28, 1.0)
-	else:
-		_attack_counter_label.text = "%d RESTAN" % rem_hits
-		_attack_counter_label.modulate = Color(1.0, 0.80, 0.22, 1.0)
-
-	if prev_rem > rem_hits and is_inside_tree():
-		if _attack_counter_tween and is_instance_valid(_attack_counter_tween):
-			_attack_counter_tween.kill()
-		_attack_counter_label.scale = Vector3.ONE
-		_attack_counter_tween = create_tween().set_ignore_time_scale(true)
-		_attack_counter_tween.tween_property(_attack_counter_label, "scale", Vector3.ONE * 1.38, 0.07).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-		_attack_counter_tween.tween_property(_attack_counter_label, "scale", Vector3.ONE, 0.10).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	_attack_counter_label.visible = false
+	_attack_counter_label.text = ""
+	_attack_counter_label.scale = Vector3.ONE
+	if _attack_counter_tween and is_instance_valid(_attack_counter_tween):
+		_attack_counter_tween.kill()
+		_attack_counter_tween = null
+	_last_shown_attack_rem = -1
 
 
 func _refresh_header_hud(is_charging_hammer: bool = false, active_zone_name: String = "", step_num: int = 0, remaining: float = 0.0, active_note: Dictionary = {}) -> void:
@@ -1619,17 +1597,15 @@ func _refresh_header_hud(is_charging_hammer: bool = false, active_zone_name: Str
 			_set_header("🔨 ¡BAJA AMBOS PUÑOS!", Color(0.95, 0.35, 1.0))
 			return
 		if is_charging_hammer:
-			_refresh_flank_stamp("ATTACK", {}, rem_hits, max_allowed_hits, "🔨 CARGANDO · %d" % rem_hits)
+			_refresh_flank_stamp("ATTACK", {}, rem_hits, max_allowed_hits, "🔨 CARGANDO")
 			_set_header("🔨 MARTILLAZO...", Color(0.95, 0.45, 1.0))
 			return
 		var max_fist_charge: float = maxf(fist_charge_times[0], fist_charge_times[1])
-		var atk_stamp: String = "⚔️ RESTAN %d" % rem_hits
+		var atk_stamp: String = ""
 		if max_fist_charge >= 1.10:
-			atk_stamp = "🔥 V3 · RESTAN %d" % rem_hits
+			atk_stamp = "🔥 V3"
 		elif max_fist_charge >= 0.50:
-			atk_stamp = "⚡ RESTAN %d" % rem_hits
-		elif hits.size() >= 1:
-			atk_stamp = "⚔️ RESTAN %d · [A/X]" % rem_hits
+			atk_stamp = "⚡"
 		_refresh_flank_stamp("ATTACK", {}, rem_hits, max_allowed_hits, atk_stamp)
 		# Mitad superior limpia: solo mostrar cinta si hay feedback breve
 		if not last_action_feedback.is_empty():
@@ -3046,10 +3022,11 @@ func _set_target_zones_visible(v: bool) -> void:
 		var zn: Node3D = zone.get("node") as Node3D
 		if zn and is_instance_valid(zn):
 			zn.visible = v
+	# Flank HUD retired: remaining lives on zone circles; never re-show side columns.
 	if _flank_pips_root and is_instance_valid(_flank_pips_root):
-		_flank_pips_root.visible = v
+		_flank_pips_root.visible = false
 	if _flank_stamp_root and is_instance_valid(_flank_stamp_root):
-		_flank_stamp_root.visible = v
+		_flank_stamp_root.visible = false
 	if _header_obi_mesh and is_instance_valid(_header_obi_mesh) and not v:
 		_header_obi_mesh.visible = false
 	if not v:
@@ -4697,144 +4674,21 @@ func _build_cine_anime_flanks() -> void:
 		_flank_stamp_label.position = Vector3(0.0, -0.055, 0.003)
 		_flank_stamp_root.add_child(_flank_stamp_label)
 
-
-func _refresh_flank_pips(total_hits: int, is_attack_countdown: bool = false, remaining_hits: int = -1) -> void:
-	if not _flank_pips_root or not is_instance_valid(_flank_pips_root):
-		return
-	var tex_g: Texture2D = _get_ui_tex("alert_base_g.png")
-	var tex_r: Texture2D = _get_ui_tex("alert_base_r.png")
-	var tex_y: Texture2D = _get_ui_tex("alert_base_y.png")
-	var tex_b: Texture2D = _get_ui_tex("alert_base_b.png")
-	if is_attack_countdown:
-		var n_atk: int = clampi(total_hits, 1, 6)
-		var rem_clamped: int = clampi(remaining_hits, 0, n_atk)
-		var key_a: String = "ATK|%d|%d" % [n_atk, rem_clamped]
-		if key_a == _last_flank_pips_key:
-			return
-		_last_flank_pips_key = key_a
-		for i in range(_pip_slot_labels.size()):
-			var lbl_a: Label3D = _pip_slot_labels[i]
-			var mat_a: StandardMaterial3D = _pip_slot_mats[i]
-			var show_a: bool = i < n_atk
-			lbl_a.visible = show_a
-			if not show_a:
-				mat_a.albedo_color = Color(1.0, 1.0, 1.0, 0.0)
-				continue
-			if i < rem_clamped:
-				if tex_y: mat_a.albedo_texture = tex_y
-				mat_a.albedo_color = Color(1.0, 0.94, 0.45, 0.95)
-				lbl_a.text = "●"
-				lbl_a.modulate = Color(1.0, 0.92, 0.25)
-			else:
-				if tex_b: mat_a.albedo_texture = tex_b
-				mat_a.albedo_color = Color(1.0, 1.0, 1.0, 0.22)
-				lbl_a.text = "·"
-				lbl_a.modulate = Color(0.65, 0.72, 0.80, 0.45)
-		return
-
-	var n: int = clampi(maxi(total_hits, pip_results.size()), 1, 6)
-	var key: String = str(n) + "|" + ",".join(pip_results)
-	if key == _last_flank_pips_key:
-		return
-	_last_flank_pips_key = key
-
-	for i in range(_pip_slot_labels.size()):
-		var lbl: Label3D = _pip_slot_labels[i]
-		var mat: StandardMaterial3D = _pip_slot_mats[i]
-		var show_i: bool = i < n
-		lbl.visible = show_i
-		if not show_i:
-			mat.albedo_color = Color(1.0, 1.0, 1.0, 0.0)
-			continue
-		if i < pip_results.size():
-			match pip_results[i]:
-				"blocked":
-					if tex_g: mat.albedo_texture = tex_g
-					mat.albedo_color = Color(1.0, 1.0, 1.0, 0.92)
-					lbl.text = "🛡"
-					lbl.modulate = Color(0.35, 1.0, 0.65)
-				"hit":
-					if tex_r: mat.albedo_texture = tex_r
-					mat.albedo_color = Color(1.0, 1.0, 1.0, 0.92)
-					lbl.text = "💥"
-					lbl.modulate = Color(1.0, 0.40, 0.25)
-				"clash":
-					if tex_y: mat.albedo_texture = tex_y
-					mat.albedo_color = Color(1.0, 1.0, 1.0, 0.92)
-					lbl.text = "⚡"
-					lbl.modulate = Color(1.0, 0.90, 0.28)
-				_:
-					if tex_b: mat.albedo_texture = tex_b
-					mat.albedo_color = Color(1.0, 1.0, 1.0, 0.65)
-					lbl.text = "·"
-					lbl.modulate = Color.WHITE
-		else:
-			if tex_b: mat.albedo_texture = tex_b
-			mat.albedo_color = Color(1.0, 1.0, 1.0, 0.35)
-			lbl.text = "○"
-			lbl.modulate = Color(0.70, 0.88, 1.0, 0.78)
+	# Side columns retired: countdown is on zone circles; keep roots for HUD wiring tests.
+	if _flank_pips_root and is_instance_valid(_flank_pips_root):
+		_flank_pips_root.visible = false
+	if _flank_stamp_root and is_instance_valid(_flank_stamp_root):
+		_flank_stamp_root.visible = false
 
 
-func _refresh_flank_stamp(mode: String, note: Dictionary, step_num: int, total_hits: int, custom_lbl: String = "") -> void:
-	if not _flank_stamp_root or not is_instance_valid(_flank_stamp_root):
-		return
-	var icon_fn: String = "icon_fist.png"
-	var stamp_txt: String = custom_lbl
-	var stamp_col: Color = Color(1.0, 0.85, 0.35)
-	var ret_col: Color = Color(1.0, 0.85, 0.35, 0.95)
-	if mode == "ATTACK":
-		icon_fn = "icon_fist.png"
-		if stamp_txt.is_empty():
-			stamp_txt = "⚔️ RESTAN %d" % step_num
-		ret_col = Color(1.0, 0.62, 0.20, 0.95)
-		stamp_col = Color(1.0, 0.86, 0.38)
-	elif mode == "DEFEND":
-		var is_hm: bool = bool(note.get("is_hammer", false))
-		var is_v3: bool = bool(note.get("is_charged_v3", false))
-		var is_chg: bool = bool(note.get("is_charged", false))
-		if is_hm:
-			icon_fn = "icon_burst.png"
-			stamp_txt = "🔨 · 🕹️"
-			ret_col = Color(0.95, 0.28, 1.0, 0.98)
-			stamp_col = Color(1.0, 0.85, 1.0)
-		elif is_v3:
-			icon_fn = "icon_burst.png"
-			stamp_txt = "🔥 V3 · 🕹️/G+T"
-			ret_col = Color(1.0, 0.28, 0.14, 0.98)
-			stamp_col = Color(1.0, 0.75, 0.30)
-		elif is_chg:
-			icon_fn = "icon_burst.png"
-			stamp_txt = "⚡ · 🕹️/G+T/X"
-			ret_col = Color(1.0, 0.60, 0.15, 0.95)
-			stamp_col = Color(1.0, 0.88, 0.35)
-		else:
-			icon_fn = "icon_fist.png"
-			stamp_txt = "👊 %d/%d · ✋/X" % [step_num, total_hits]
-			ret_col = Color(0.25, 0.92, 1.0, 0.95)
-			stamp_col = Color(0.55, 0.96, 1.0)
-	elif mode == "AI_DEFEND":
-		icon_fn = "icon_fist.png"
-		stamp_txt = "⚔️ %d/%d" % [step_num, total_hits]
-		ret_col = Color(1.0, 0.58, 0.20, 0.95)
-		stamp_col = Color(1.0, 0.80, 0.35)
-	elif mode == "SIM":
-		icon_fn = "icon_burst.png"
-		stamp_txt = "💥 %d/4 · ⚡" % step_num
-		ret_col = Color(1.0, 0.88, 0.22, 0.98)
-		stamp_col = Color(1.0, 0.94, 0.35)
+func _refresh_flank_pips(_total_hits: int, _is_attack_countdown: bool = false, _remaining_hits: int = -1) -> void:
+	if _flank_pips_root and is_instance_valid(_flank_pips_root):
+		_flank_pips_root.visible = false
 
-	var stamp_key: String = "%s|%s|%s" % [mode, icon_fn, stamp_txt]
-	if stamp_key == _last_flank_stamp_key:
-		return
-	_last_flank_stamp_key = stamp_key
-	var i_tex: Texture2D = _get_ui_tex(icon_fn)
-	if _flank_icon_mat and i_tex:
-		_flank_icon_mat.albedo_texture = i_tex
-	if _flank_reticle_mat:
-		_flank_reticle_mat.albedo_color = ret_col
-	if _flank_stamp_label:
-		_flank_stamp_label.text = stamp_txt
-		_flank_stamp_label.modulate = stamp_col
+
+func _refresh_flank_stamp(_mode: String, _note: Dictionary, _step_num: int, _total_hits: int, _custom_lbl: String = "") -> void:
+	if _flank_stamp_root and is_instance_valid(_flank_stamp_root):
+		_flank_stamp_root.visible = false
 
 
 func _refresh_phase_timer(rem: float, total: float) -> void:
