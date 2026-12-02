@@ -83,6 +83,53 @@ const KiBeamShader = preload("res://shaders/ki_beam.gdshader")
 const ShockwaveShader = preload("res://shaders/shockwave.gdshader")
 const BeamClashControllerClass = preload("res://scripts/BeamClashController.gd")
 
+const BAND_WEAK: int = 0
+const BAND_CONTEST: int = 1
+const BAND_OVERWHELM: int = 2
+
+var bp_power_ratio: float = 1.0
+var shot_speed: float = 34.0
+var impact_is_weak: bool = false
+var defense_line_label: Label3D = null
+
+
+static func classify_power_band(bp_ratio: float) -> int:
+	if bp_ratio >= 1.85:
+		return BAND_OVERWHELM
+	if bp_ratio < 0.70:
+		return BAND_WEAK
+	return BAND_CONTEST
+
+
+static func reaction_window_sec(bp_ratio: float, projectile_speed: float, defenseless: bool, aimed_miss: bool) -> float:
+	if aimed_miss:
+		return 0.65
+	if defenseless:
+		return 0.70
+	var speed_scale: float = clampf(34.0 / maxf(projectile_speed, 8.0), 0.55, 1.80)
+	var band: int = classify_power_band(bp_ratio)
+	var base: float = 3.2
+	if band == BAND_OVERWHELM:
+		base = 1.6
+	elif band == BAND_WEAK:
+		base = 1.5
+	else:
+		var u: float = clampf((bp_ratio - 0.70) / 1.15, 0.0, 1.0)
+		base = lerpf(4.8, 2.2, u)
+	return base * speed_scale
+
+
+static func can_physical_deflect(bp_def: float, bp_atk: float, orb: bool) -> bool:
+	var need: float = 0.65 if orb else 0.85
+	return bp_def >= bp_atk * need
+
+
+static func is_clash_beam(tech_name: String) -> bool:
+	var low: String = tech_name.to_lower()
+	if ("genkidama" in low) or ("big bang" in low) or ("final explosion" in low):
+		return false
+	return ("kamehameha" in low) or ("galick" in low) or ("final flash" in low) or ("gamma" in low)
+
 
 func _refresh_input_cache(origin: Node) -> void:
 	_cached_desktop_sim = null
@@ -208,8 +255,14 @@ func setup(
 	if is_def_crashed_3:
 		var cfg_dmg: KiEconomyConfig = KiEconomyConfig.get_default()
 		base_damage *= float(cfg_dmg.followup_crashed_super_dmg_mult) if cfg_dmg.get("followup_crashed_super_dmg_mult") != null else 1.15
-	reaction_duration = _calculate_adaptive_reaction_time()
+	var np_atk_s: float = float(attacker.get("current_np")) if (attacker and attacker.get("current_np") != null) else 10000.0
+	var np_def_s: float = float(defender.get("current_np")) if (defender and defender.get("current_np") != null) else 10000.0
+	bp_power_ratio = np_atk_s / maxf(np_def_s, 100.0)
+	shot_speed = _lookup_projectile_speed()
+	reaction_duration = reaction_window_sec(bp_power_ratio, shot_speed, defender_is_defenseless, false)
 	time_left = reaction_duration
+	if defender and is_instance_valid(defender):
+		defender.set("is_blocking", false)
 
 	# 2. Calcular trayectorias dinámicas desde las manos del atacante y evaluar puntería real
 	start_pos = _get_attacker_hand_position()
@@ -258,10 +311,6 @@ func setup(
 		var is_player_def: bool = defender != null and is_instance_valid(defender) and bool(defender.get("is_player"))
 		_reading_pause_timer = 1.0 if is_player_def else 0.0
 		Engine.time_scale = 0.05 if _reading_pause_timer > 0.0 else 0.11
-		if is_player_def:
-			var dd_sb: DramaticDirector = DramaticDirector.get_active(get_tree()) if is_inside_tree() else null
-			if dd_sb and dd_sb.has_method("show_center_prompt"):
-				dd_sb.show_center_prompt("¡SUPER ENTRANTE! DEFIENDE", "DESVIA, ESQUIVA O CONTRAATACA", Color(0.25, 0.92, 1.0), 0.90, 3)
 
 	_build_visual_beam()
 	_build_reticle_and_hud()
@@ -317,7 +366,7 @@ func _process(delta: float) -> void:
 		_pulse_firing_haptics()
 
 		# Evaluar respuestas defensivas únicamente cuando el ataque va dirigido al defensor y NO está indefenso
-		if not is_aimed_miss and not defender_is_defenseless:
+		if not is_aimed_miss and not defender_is_defenseless and _reading_pause_timer <= 0.0:
 			_update_defender_hand_velocities(real_delta)
 			if defender and defender.get("is_player"):
 				_check_player_defense_options()
@@ -364,17 +413,12 @@ func _process(delta: float) -> void:
 			_cleanup_and_finish("direct_hit", base_damage)
 
 
-func _calculate_adaptive_reaction_time() -> float:
-	var np_atk = attacker.get("current_np") if attacker and attacker.get("current_np") != null else 10000.0
-	var np_def = defender.get("current_np") if defender and defender.get("current_np") != null else 10000.0
-
-	var diff_ratio = clampf((float(np_def) - float(np_atk)) / maxf(float(np_atk), 100.0), -0.50, 0.80)
-	var base_t: float = 4.5
-	if defender and (bool(defender.get("is_in_zenkai_state")) or bool(defender.get("is_in_furia"))):
-		base_t = 5.0 # Ventana más amplia en Zenkai o Furia para permitir remontada épica
-
-	var bt_mult: float = defender.get_dramatic_modifier("bullet_time_mult", 1.0) if (defender and is_instance_valid(defender) and defender.has_method("get_dramatic_modifier")) else 1.0
-	return maxf(base_t * (1.0 + diff_ratio), 2.4) * bt_mult
+func _lookup_projectile_speed() -> float:
+	if attacker and is_instance_valid(attacker):
+		var pdata: PowerData = attacker.get_power_by_name(power_name) if attacker.has_method("get_power_by_name") else null
+		if pdata and pdata.get("projectile_speed") != null and float(pdata.projectile_speed) > 1.0:
+			return float(pdata.projectile_speed)
+	return 34.0
 
 
 func _check_player_defense_options() -> void:
@@ -397,54 +441,52 @@ func _check_player_defense_options() -> void:
 
 	var bp_atk: float = maxf(float(attacker.get("current_np")) if (attacker and attacker.get("current_np") != null) else 10000.0, 100.0)
 	var bp_def: float = maxf(float(defender.get("current_np")) if (defender and defender.get("current_np") != null) else 10000.0, 100.0)
+	var cfg_def: KiEconomyConfig = KiEconomyConfig.get_default()
+	var vanish_cost: float = float(cfg_def.super_z_vanish_ki_cost) if cfg_def.get("super_z_vanish_ki_cost") != null else 10.0
 	var def_ki: float = float(defender.get("current_ki")) if (defender and defender.get("current_ki") != null) else 0.0
+	bp_power_ratio = bp_atk / maxf(bp_def, 100.0)
 
-	# OPCIÓN 1: CHOQUE DE SUPER PODER (BEAM CLASH) — con Super Poder propio usable del personaje
-	if defender.get("is_charging_super") or defender.get("is_firing_beam"):
-		var counter_info: Dictionary = _get_signature_counter_beam(defender)
-		if bool(counter_info.get("usable", true)) and def_ki >= 15.0:
-			var hands_fwd_ok: bool = true
-			if cam and l_ctrl and r_ctrl:
-				var cam_fwd: Vector3 = -cam.global_transform.basis.z.normalized()
-				var l_z: float = (l_ctrl.global_position - cam.global_position).dot(cam_fwd)
-				var r_z: float = (r_ctrl.global_position - cam.global_position).dot(cam_fwd)
-				hands_fwd_ok = (l_z >= 0.22 and r_z >= 0.22) or bool(defender.get("is_firing_beam"))
-			if hands_fwd_ok:
-				_trigger_beam_clash(defender, String(counter_info["name"]), counter_info["color"], float(counter_info.get("damage", 1800.0)))
-				return
-
-	# OPCIÓN 2: ESQUIVAR (Z-VANISH) — flick rápido en joystick izquierdo o derecho (requiere ≥10 Ki, premia +15 Ki)
+	# El stick se lee antes que el choque: cargar un súper no se come el Z-Vanish.
 	var stick_l: Vector2 = _ctrl_vec2(l_ctrl, &"primary") if l_ctrl else Vector2.ZERO
 	var stick_r: Vector2 = _ctrl_vec2(r_ctrl, &"primary") if r_ctrl else Vector2.ZERO
-	if (stick_l.length() > 0.72 or stick_r.length() > 0.72 or defender.get("is_teleporting")) and def_ki >= 10.0:
+	if (stick_l.length() > 0.72 or stick_r.length() > 0.72 or defender.get("is_teleporting")) and def_ki >= vanish_cost:
 		_resolve_evasion()
 		return
 
-	# OPCIÓN 3: AGUANTAR EL PODER CON LAS MANOS (extender manos al frente + ambos Grips sin Trigger + agitar)
-	if l_grip and r_grip and not (l_trig and r_trig) and cam and l_ctrl and r_ctrl:
+	if (defender.get("is_charging_super") or defender.get("is_firing_beam")) and def_ki >= 15.0:
+		var counter_info: Dictionary = _get_signature_counter_beam(defender)
+		var counter_name: String = String(counter_info.get("name", ""))
+		if bool(counter_info.get("usable", true)) and is_clash_beam(counter_name) and is_clash_beam(power_name):
+			var hands_fwd_ok: bool = true
+			if cam and l_ctrl and r_ctrl:
+				var cam_fwd_c: Vector3 = -cam.global_transform.basis.z.normalized()
+				var l_z_c: float = (l_ctrl.global_position - cam.global_position).dot(cam_fwd_c)
+				var r_z_c: float = (r_ctrl.global_position - cam.global_position).dot(cam_fwd_c)
+				hands_fwd_ok = (l_z_c >= 0.22 and r_z_c >= 0.22) or bool(defender.get("is_firing_beam"))
+			if hands_fwd_ok:
+				_trigger_beam_clash(defender, counter_name, counter_info["color"], float(counter_info.get("damage", 1800.0)))
+				return
+
+	var hands_forward: bool = false
+	var fists_crossed: bool = _is_defender_crossing_arms(origin) and ((l_grip and l_trig) or (r_grip and r_trig))
+	if cam and l_ctrl and r_ctrl and l_grip and r_grip:
 		var cam_fwd: Vector3 = -cam.global_transform.basis.z.normalized()
 		var l_z: float = (l_ctrl.global_position - cam.global_position).dot(cam_fwd)
 		var r_z: float = (r_ctrl.global_position - cam.global_position).dot(cam_fwd)
-		if l_z >= 0.26 and r_z >= 0.26:
-			_start_hand_holding(bp_atk, bp_def)
-			return
+		hands_forward = l_z >= 0.26 and r_z >= 0.26
+	if classify_power_band(bp_power_ratio) == BAND_OVERWHELM and (hands_forward or fists_crossed):
+		_start_hand_holding(bp_atk, bp_def)
+		return
 
-	# OPCIÓN 4: DESVÍO FÍSICO CON LA MANO (Batear el rayo al cielo; exige BP competitivo >= 70% del atacante)
-	var l_pos = l_ctrl.global_position if l_ctrl else Vector3.ZERO
-	var r_pos = r_ctrl.global_position if r_ctrl else Vector3.ZERO
-	var dist_l = current_head_pos.distance_to(l_pos)
-	var dist_r = current_head_pos.distance_to(r_pos)
-	if (dist_l < 1.80 and l_hand_vel.length() > 2.0) or (dist_r < 1.80 and r_hand_vel.length() > 2.0):
-		if bp_def >= bp_atk * 0.70:
+	if l_ctrl or r_ctrl:
+		var l_pos = l_ctrl.global_position if l_ctrl else Vector3.ZERO
+		var r_pos = r_ctrl.global_position if r_ctrl else Vector3.ZERO
+		var dist_l = current_head_pos.distance_to(l_pos) if l_ctrl else 99.0
+		var dist_r = current_head_pos.distance_to(r_pos) if r_ctrl else 99.0
+		var slapped: bool = (l_ctrl != null and dist_l < 1.80 and l_hand_vel.length() > 2.0) or (r_ctrl != null and dist_r < 1.80 and r_hand_vel.length() > 2.0)
+		if slapped and can_physical_deflect(bp_def, bp_atk, is_orb_super):
 			_resolve_deflection()
-		else:
-			_resolve_containment_block(true)
-		return
-
-	# OPCIÓN 5: DEFENSA DE BRAZOS CRUZADOS (Grip + Trigger cruzados al pecho)
-	if ((l_grip and l_trig) or (r_grip and r_trig) or defender.get("is_blocking")) and _is_defender_crossing_arms(origin):
-		_resolve_containment_block(false)
-		return
+			return
 
 
 var ai_planned_action: String = "clash"
@@ -466,8 +508,8 @@ func _plan_ai_defense_reaction() -> void:
 	elif ai_ki >= 25.0 and randf() < vanish_prob:
 		ai_planned_action = "vanish"
 		ai_action_time = minf(randf_range(0.5, reaction_duration * 0.85) + delay_extra, reaction_duration * 0.92)
-	elif randf() < block_prob:
-		ai_planned_action = "block"
+	elif classify_power_band(bp_power_ratio) == BAND_OVERWHELM and randf() < block_prob:
+		ai_planned_action = "hold"
 		ai_action_time = minf(randf_range(0.3, reaction_duration * 0.60) + delay_extra * 0.6, reaction_duration * 0.92)
 	else:
 		ai_planned_action = "hit"
@@ -478,11 +520,14 @@ func _check_ai_defense_trigger() -> void:
 		match ai_planned_action:
 			"clash":
 				var counter_info: Dictionary = _get_signature_counter_beam(defender)
-				_trigger_beam_clash(defender, String(counter_info["name"]), counter_info["color"])
+				var counter_name: String = String(counter_info.get("name", ""))
+				if is_clash_beam(counter_name) and is_clash_beam(power_name):
+					_trigger_beam_clash(defender, counter_name, counter_info["color"], float(counter_info.get("damage", 1800.0)))
 			"vanish":
 				_resolve_evasion()
-			"block":
-				_resolve_containment_block()
+			"hold":
+				if classify_power_band(bp_power_ratio) == BAND_OVERWHELM:
+					_resolve_hand_hold_dissipated()
 
 
 func _get_signature_counter_beam(fighter: Node3D) -> Dictionary:
@@ -550,10 +595,16 @@ func _resolve_deflection() -> void:
 
 	# Recompensas de maestría marcial
 	if defender and is_instance_valid(defender):
+		var cfg_df: KiEconomyConfig = KiEconomyConfig.get_default()
+		var deflect_cost: float = float(cfg_df.super_deflect_ki_cost) if cfg_df.get("super_deflect_ki_cost") != null else 8.0
+		var deflect_reward: float = float(cfg_df.super_deflect_ki_reward) if cfg_df.get("super_deflect_ki_reward") != null else 24.0
+		var deflect_bp: float = float(cfg_df.super_deflect_bp_reward) if cfg_df.get("super_deflect_bp_reward") != null else 300.0
+		if defender.has_method("consume_ki"):
+			defender.consume_ki(minf(float(defender.get("current_ki")), deflect_cost))
 		if defender.has_method("recharge_ki"):
-			defender.recharge_ki(25.0)
+			defender.recharge_ki(deflect_reward)
 		if defender.has_method("increase_np"):
-			defender.increase_np(300.0)
+			defender.increase_np(deflect_bp)
 		if bool(defender.get("is_in_furia")) and not bool(defender.get("is_in_zenkai_state")) and defender.has_method("trigger_comeback_zenkai"):
 			defender.trigger_comeback_zenkai()
 
@@ -606,8 +657,10 @@ func _process_hand_holding(delta: float) -> void:
 	var l_grip: bool = (_ctrl_float(l_ctrl, &"grip") > 0.50 or _ctrl_pressed(l_ctrl, &"grip_click")) if l_ctrl else false
 	var r_grip: bool = (_ctrl_float(r_ctrl, &"grip") > 0.50 or _ctrl_pressed(r_ctrl, &"grip_click")) if r_ctrl else false
 
-	if not (l_grip and r_grip):
-		# Soltó los Grips antes de disipar el rayo -> impacto directo
+	var fists_held: bool = false
+	if origin:
+		fists_held = _is_defender_crossing_arms(origin) and ((l_grip and (_ctrl_float(l_ctrl, &"trigger") > 0.50 or _ctrl_pressed(l_ctrl, &"trigger_click"))) or (r_grip and (_ctrl_float(r_ctrl, &"trigger") > 0.50 or _ctrl_pressed(r_ctrl, &"trigger_click"))))
+	if not (l_grip and r_grip) and not fists_held:
 		_resolve_direct_hit()
 		return
 
@@ -617,7 +670,8 @@ func _process_hand_holding(delta: float) -> void:
 		var shake_boost: float = clampf(shake_speed / 3.0, 0.75, 1.85)
 		hold_progress += (real_delta * shake_boost) / maxf(hold_required_sec, 0.5)
 		if defender and defender.has_method("drain_ki"):
-			defender.drain_ki(9.0 * real_delta)
+			var hold_drain: float = float(KiEconomyConfig.get_default().super_hold_drain_per_sec)
+			defender.drain_ki(hold_drain * real_delta)
 			if float(defender.get("current_ki")) <= 0.0:
 				_resolve_direct_hit()
 				return
@@ -628,7 +682,7 @@ func _process_hand_holding(delta: float) -> void:
 					ctrl.trigger_haptic_pulse("haptic", 190.0, 0.85, 0.08, 0.0)
 	else:
 		hold_stall_timer += real_delta
-		if hold_stall_timer >= 0.45:
+		if hold_stall_timer >= 0.85:
 			_resolve_direct_hit()
 			return
 
@@ -647,10 +701,14 @@ func _resolve_hand_hold_dissipated() -> void:
 
 	var chip_dmg: float = base_damage * 0.10
 	if defender and is_instance_valid(defender):
+		if defender.has_method("recharge_ki"):
+			defender.recharge_ki(float(KiEconomyConfig.get_default().super_hold_success_ki))
 		if defender.has_method("take_hit"):
 			defender.take_hit(chip_dmg, beam_dir, false)
 		if defender.has_method("apply_knockback"):
 			defender.apply_knockback(beam_dir, 4.0)
+	if attacker and is_instance_valid(attacker) and attacker.has_method("increase_np"):
+		attacker.increase_np(chip_dmg * 0.65)
 	_spawn_spark_at(current_head_pos, Color(0.45, 0.95, 1.0))
 	_cleanup_and_finish("hand_held", chip_dmg)
 
@@ -786,14 +844,14 @@ func _resolve_evasion() -> void:
 
 	if defender and is_instance_valid(defender):
 		var cfg_ev: KiEconomyConfig = KiEconomyConfig.get_default()
-		var zv_reward: float = float(cfg_ev.super_z_vanish_ki_reward) if cfg_ev.get("super_z_vanish_ki_reward") != null else 15.0
-		var max_k: float = float(defender.get_max_ki()) if defender.has_method("get_max_ki") else (float(defender.character_data.base_ki) if defender.get("character_data") else 100.0)
-		var cur_k: float = float(defender.get("current_ki")) if defender.get("current_ki") != null else 0.0
-		defender.set("current_ki", minf(cur_k + zv_reward, max_k))
-		if defender.has_method("_notify_stats"):
-			defender._notify_stats()
+		var zv_cost: float = float(cfg_ev.super_z_vanish_ki_cost) if cfg_ev.get("super_z_vanish_ki_cost") != null else 10.0
+		var zv_reward: float = float(cfg_ev.super_z_vanish_ki_reward) if cfg_ev.get("super_z_vanish_ki_reward") != null else 18.0
+		if defender.has_method("consume_ki"):
+			defender.consume_ki(minf(float(defender.get("current_ki")), zv_cost))
+		if defender.has_method("recharge_ki"):
+			defender.recharge_ki(zv_reward)
 		if defender.has_method("_log_combat_event"):
-			defender._log_combat_event("💨 ¡Z-VANISH PERFECTO! (+%d Ki de contraataque)" % int(zv_reward), "success")
+			defender._log_combat_event("💨 ¡Z-VANISH! (-%d Ki, +%d Ki)" % [int(zv_cost), int(zv_reward)], "success")
 
 	# Determinar punto real de explosión al continuar su trayectoria recta (colisión con suelo/montaña o fin de rango cercano)
 	var mountain_target: Vector3 = start_pos + beam_dir * 48.0
@@ -854,11 +912,11 @@ func _resolve_direct_hit() -> void:
 	impact_sustain_timer = IMPACT_SUSTAIN_DURATION
 	Engine.time_scale = 1.0
 
-	var final_damage = base_damage
-	if attacker and attacker.get("is_in_zenkai_state"):
+	impact_is_weak = classify_power_band(bp_power_ratio) == BAND_WEAK
+	var final_damage = base_damage * (0.15 if impact_is_weak else 1.0)
+	if attacker and attacker.get("is_in_zenkai_state") and not impact_is_weak:
 		final_damage *= 1.5
 
-	# 1. Aplicar daño y empuje proporcional a la diferencia de BP (sale volando si el atacante es superior)
 	var bp_atk: float = maxf(float(attacker.get("current_np")) if (attacker and attacker.get("current_np") != null) else 10000.0, 100.0)
 	var bp_def: float = maxf(float(defender.get("current_np")) if (defender and defender.get("current_np") != null) else 10000.0, 100.0)
 	var bp_ratio: float = clampf(sqrt(bp_atk / bp_def), 0.45, 2.8)
@@ -867,7 +925,9 @@ func _resolve_direct_hit() -> void:
 	if defender and is_instance_valid(defender):
 		if defender.has_method("take_hit"):
 			defender.take_hit(final_damage, beam_dir, false)
-		if not is_ko_hit and defender.has_method("launch_ballistic"):
+		if not impact_is_weak and defender.has_method("consume_ki"):
+			defender.consume_ki(minf(float(defender.get("current_ki")), float(KiEconomyConfig.get_default().super_direct_hit_ki_cost)))
+		if not impact_is_weak and not is_ko_hit and defender.has_method("launch_ballistic"):
 			var def_root: Node3D = defender.get_spatial_root() if defender.has_method("get_spatial_root") else defender
 			var cur_p: Vector3 = def_root.global_position
 			var g_h: float = defender.get_ground_elevation(cur_p) if defender.has_method("get_ground_elevation") else 0.0
@@ -883,6 +943,8 @@ func _resolve_direct_hit() -> void:
 				defender.enter_airborne_launched(bp_atk, clampf(bp_ratio, 1.0, 1.8), impulse.length())
 			if bool(defender.get("is_player")) and defender.has_method("begin_air_brake"):
 				defender.begin_air_brake(impulse.length(), final_damage, bp_atk, 10.5)
+		elif impact_is_weak and defender.has_method("apply_knockback"):
+			defender.apply_knockback(beam_dir, 4.5, 0.6)
 		elif defender.has_method("apply_knockback"):
 			defender.apply_knockback(beam_dir, clampf(28.0 * bp_ratio, 22.0, 40.0), 1.6)
 		if defender.get("procedural_animator"):
@@ -892,6 +954,9 @@ func _resolve_direct_hit() -> void:
 	if attacker and is_instance_valid(attacker):
 		if attacker.has_method("increase_np"):
 			attacker.increase_np(final_damage * 0.65)
+		if not impact_is_weak and attacker.has_method("recharge_ki"):
+			attacker.recharge_ki(float(KiEconomyConfig.get_default().followup_launch_ki_bonus))
+			attacker.set("super_launch_ki_prepaid", true)
 		attacker.set("is_firing_beam", true)
 		attacker.set("beam_tech_name", power_name)
 
@@ -929,12 +994,17 @@ func _cleanup_and_finish(result: String, dmg: float) -> void:
 
 	emit_signal("sequence_completed", result, dmg)
 
-	if (result == "direct_hit" or result == "hit") and attacker and is_instance_valid(attacker) and not bool(attacker.get("is_match_over")):
+	var opens_follow: bool = (result == "direct_hit" or result == "hit") and not impact_is_weak
+	if opens_follow and attacker and is_instance_valid(attacker) and not bool(attacker.get("is_match_over")):
 		if defender and is_instance_valid(defender) and attacker.has_method("start_post_super_followup"):
 			attacker.start_post_super_followup(defender)
-	elif (result == "deflected" or result == "evaded") and defender and is_instance_valid(defender) and attacker and is_instance_valid(attacker) and not bool(defender.get("is_match_over")) and not bool(attacker.get("is_match_over")):
-		if defender.has_method("start_counter_melee_reversal"):
-			defender.start_counter_melee_reversal(attacker, true, 0.85, "super_" + result)
+	elif result == "evaded" or result == "deflected":
+		var def_bp_now: float = float(defender.get("current_np")) if (defender and defender.get("current_np") != null) else 0.0
+		var atk_bp_now: float = float(attacker.get("current_np")) if (attacker and attacker.get("current_np") != null) else 0.0
+		var deflect_takes_turn: bool = result == "evaded" or def_bp_now >= atk_bp_now
+		if deflect_takes_turn and defender and is_instance_valid(defender) and attacker and is_instance_valid(attacker) and not bool(defender.get("is_match_over")) and not bool(attacker.get("is_match_over")):
+			if defender.has_method("start_counter_melee_reversal"):
+				defender.start_counter_melee_reversal(attacker, true, 0.85, "super_" + result)
 
 	var tw = create_tween()
 	tw.set_ignore_time_scale(true)
@@ -1186,6 +1256,43 @@ func _refresh_super_action_card_text() -> void:
 		_super_card_label.text = "🔥 SUPER ATAQUE EN CURSO\n• Mantén puntería al objetivo\n• Si el rival contrataca:\n  ¡Agita los controles para Choque!"
 
 
+func _defense_visor_line() -> String:
+	if defender_is_defenseless:
+		return "SIN DEFENSA"
+	var parts: PackedStringArray = ["Z-Vanish", "Desvío"]
+	if classify_power_band(bp_power_ratio) == BAND_OVERWHELM:
+		parts.append("Aguante")
+	if is_clash_beam(power_name):
+		parts.append("Choque si ya cargas")
+	return " · ".join(parts)
+
+
+func _refresh_defense_visor() -> void:
+	if not alert_label or not is_instance_valid(alert_label):
+		return
+	var show_def: bool = defender != null and is_instance_valid(defender) and bool(defender.get("is_player")) and not is_aimed_miss
+	if not show_def:
+		if defense_line_label and is_instance_valid(defense_line_label):
+			defense_line_label.visible = false
+		return
+	if beam_hud_anchor and is_instance_valid(beam_hud_anchor):
+		beam_hud_anchor.position = Vector3(0.0, 0.16, -1.06)
+	if defense_line_label == null or not is_instance_valid(defense_line_label):
+		defense_line_label = Label3D.new()
+		defense_line_label.name = "SuperDefenseLine"
+		defense_line_label.font_size = 15
+		defense_line_label.pixel_size = 0.00115
+		defense_line_label.no_depth_test = true
+		defense_line_label.render_priority = 126
+		defense_line_label.outline_size = 6
+		defense_line_label.modulate = Color(0.75, 1.0, 0.85)
+		defense_line_label.position = Vector3(0.0, -0.055, 0.002)
+		if beam_hud_anchor and is_instance_valid(beam_hud_anchor):
+			beam_hud_anchor.add_child(defense_line_label)
+	defense_line_label.visible = true
+	defense_line_label.text = _defense_visor_line()
+
+
 func _update_hud(rem_time: float) -> void:
 	if not alert_label or not is_instance_valid(alert_label):
 		return
@@ -1203,8 +1310,7 @@ func _update_hud(rem_time: float) -> void:
 				beam_hud_anchor.add_child(alert_label)
 			alert_label.billboard = BaseMaterial3D.BILLBOARD_DISABLED
 			alert_label.position = Vector3.ZERO
-	_ensure_super_action_card()
-	_refresh_super_action_card_text()
+	_refresh_defense_visor()
 
 	if is_aimed_miss:
 		alert_label.modulate = Color(1.0, 0.72, 0.25)
@@ -1239,14 +1345,12 @@ func _update_hud(rem_time: float) -> void:
 		alert_label.modulate = Color(1.0, 0.30, 0.18)
 		alert_label.text = "💥 ¡RIVAL INDEFENSO! IMPACTO DIRECTO\n%s [%s] %.1fs" % [power_name.to_upper(), bar, maxf(rem_time, 0.0)]
 	elif defender and is_instance_valid(defender) and bool(defender.get("is_player")):
-		if _reading_pause_timer > 0.0:
-			alert_label.text = "%s👁️ ¡ELIGE TU DEFENSA! (%.1fs lectura)\n[%s] %.1fs (Ver panel inferior)" % [
-				zenkai_prefix, _reading_pause_timer, bar, maxf(rem_time, 0.0)
-			]
-		else:
-			alert_label.text = "%s⚠️ ¡%s ENTRANTE! ⚠️\n[%s] %.1fs (Ver panel inferior)" % [
-				zenkai_prefix, power_name.to_upper(), bar, maxf(rem_time, 0.0)
-			]
+		var title: String = "¡%s ENTRANTE!" % power_name.to_upper()
+		if defender_is_defenseless:
+			title = "ESTAMPADO — SIN DEFENSA"
+		elif _reading_pause_timer > 0.0:
+			title = "¡ELIGE DEFENSA! %.1fs" % _reading_pause_timer
+		alert_label.text = "%s%s  [%s]" % [zenkai_prefix, title, bar]
 	else:
 		alert_label.text = "%s⚡ ¡%s ENTRANTE! [%s] %.1fs" % [
 			zenkai_prefix, power_name.to_upper(), bar, maxf(rem_time, 0.0)

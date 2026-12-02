@@ -85,7 +85,22 @@ static var _cached: KiEconomyConfig = null
 @export var ki_blast_charged_ki_drain: float = 9.0
 @export var ki_blast_charged_guard_ki_drain: float = 14.0
 @export var ki_blast_smoke_super_charge_mult: float = 1.25
-@export var super_z_vanish_ki_reward: float = 15.0
+@export var super_z_vanish_ki_cost: float = 10.0
+@export var super_z_vanish_ki_reward: float = 18.0
+@export var super_deflect_ki_cost: float = 8.0
+@export var super_deflect_ki_reward: float = 24.0
+@export var super_deflect_bp_reward: float = 300.0
+@export var super_hold_drain_per_sec: float = 9.0
+@export var super_hold_success_ki: float = 12.0
+@export var super_direct_hit_ki_cost: float = 12.0
+@export var super_clash_win_ki: float = 22.0
+@export var super_meter_per_hit_landed: float = 10.0
+@export var super_meter_per_hit_taken: float = 5.0
+@export var super_meter_base_open: float = 40.0
+@export var super_meter_heavy_open: float = 75.0
+@export var super_meter_base_spend: float = 40.0
+@export var super_meter_heavy_spend: float = 70.0
+@export var super_meter_potency_floor: float = 0.72
 
 @export_group("Umbrales irreversibles de BP")
 ## Al alcanzar el 100% el piso asegurado queda en este ratio (no 1.0) para que el BP siga oscilando.
