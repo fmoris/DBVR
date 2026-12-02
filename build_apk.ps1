@@ -1,5 +1,8 @@
 ﻿param(
-    [switch]$DryRun
+    [switch]$DryRun,
+    [switch]$Fast,
+    ## Si se pasa (p. ej. tras OK explícito del usuario en chat), instala sin preguntar [S/N].
+    [switch]$Install
 )
 
 $ErrorActionPreference = "Stop"
@@ -15,6 +18,7 @@ $ProjectFile = Join-Path $ProjectDir "project.godot"
 
 $startTime = Get-Date
 $lockCreated = $false
+# Only CLEAN exports stop the daemon; DryRun/Fast never do.
 $runGradleStop = $false
 
 try {
@@ -25,11 +29,22 @@ try {
 
     if (Test-Path $LockFile) {
         $lockInfo = Get-Content -Path $LockFile -Raw -ErrorAction SilentlyContinue
-        Write-Host "[WARN] Ya existe un build en curso ($LockFile). Contenido: $lockInfo" -ForegroundColor Yellow
-        exit 1
+        $lockAlive = $false
+        if ($lockInfo -match 'PID=(\d+)') {
+            $lockPid = [int]$Matches[1]
+            if ($lockPid -ne $PID -and (Get-Process -Id $lockPid -ErrorAction SilentlyContinue)) {
+                $lockAlive = $true
+            }
+        }
+        if ($lockAlive) {
+            Write-Host "[WARN] Ya existe un build en curso ($LockFile). Contenido: $lockInfo" -ForegroundColor Yellow
+            exit 1
+        }
+        Write-Host "[INFO] Lockfile huerfano detectado ($lockInfo). Limpiando..." -ForegroundColor Yellow
+        Remove-Item -Path $LockFile -Force -ErrorAction SilentlyContinue
     }
 
-    $lockPayload = "PID=$PID; Started=$($startTime.ToString('yyyy-MM-dd HH:mm:ss')); DryRun=$DryRun"
+    $lockPayload = "PID=$PID; Started=$($startTime.ToString('yyyy-MM-dd HH:mm:ss')); DryRun=$DryRun; Fast=$Fast"
     Set-Content -Path $LockFile -Value $lockPayload -Encoding UTF8
     $lockCreated = $true
 
@@ -46,6 +61,12 @@ try {
     Write-Host "  Commit : $gitCommit"
     if ($DryRun) {
         Write-Host "  Modo   : DRY-RUN (validacion sin compilar)" -ForegroundColor Yellow
+    }
+    elseif ($Fast) {
+        Write-Host "  Modo   : FAST (daemon Gradle caliente, sin --stop)" -ForegroundColor Green
+    }
+    else {
+        Write-Host "  Modo   : CLEAN (gradlew --stop al terminar)" -ForegroundColor Gray
     }
     Write-Host "============================================================" -ForegroundColor Cyan
 
@@ -76,11 +97,12 @@ try {
         Write-Host "[DRY-RUN] Todas las rutas verificadas correctamente." -ForegroundColor Green
         Write-Host "[DRY-RUN] Comando exacto:" -ForegroundColor Green
         Write-Host "  `"$GodotCli`" $($godotArgs -join ' ')" -ForegroundColor Gray
+        Write-Host "[DRY-RUN] Fast=$Fast (skip gradlew --stop=$Fast)" -ForegroundColor Gray
         exit 0
     }
 
     Write-Host "[INFO] Iniciando export Android Debug..." -ForegroundColor Yellow
-    $runGradleStop = $true
+    $runGradleStop = -not $Fast
     $proc = Start-Process -FilePath $GodotCli -ArgumentList $godotArgs -Wait -NoNewWindow -PassThru
     $exitCode = $proc.ExitCode
 
@@ -109,6 +131,9 @@ try {
     Write-Host "  Tamano    : $sizeMb MB"
     Write-Host "  Fecha     : $($apkInfo.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss'))"
     Write-Host "  Duracion  : $([int]$elapsed.TotalMinutes)m $($elapsed.Seconds)s"
+    if ($Fast) {
+        Write-Host "  Daemon   : CALIENTE (proximo -Fast reutiliza Gradle)" -ForegroundColor Green
+    }
     Write-Host "============================================================" -ForegroundColor Green
 
     [console]::beep(880, 200)
@@ -116,7 +141,10 @@ try {
 
     Write-Host ""
     Write-Host "[INFO] Verificando dispositivos ADB conectados..." -ForegroundColor Cyan
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
     $adbOutput = & $AdbExe devices 2>&1
+    $ErrorActionPreference = $prevEap
     $adbOutput | ForEach-Object { Write-Host "  $_" }
 
     $connectedDevices = @($adbOutput | Where-Object { $_ -match '^\S+\s+device$' })
@@ -133,12 +161,19 @@ try {
     }
 
     Write-Host ""
-    $answer = Read-Host "¿Instalar ahora en Meta Quest 3? [S/N]"
-    if ($answer -match '^[Ss]$') {
+    $doInstall = $Install
+    if (-not $doInstall) {
+        $answer = Read-Host "¿Instalar ahora en Meta Quest 3? [S/N]"
+        $doInstall = ($answer -match '^[Ss]$')
+    } else {
+        Write-Host "[INFO] -Install: instalacion automatica autorizada (sin prompt)." -ForegroundColor Cyan
+    }
+    if ($doInstall) {
         Write-Host "[INFO] Instalando APK en Meta Quest 3..." -ForegroundColor Cyan
         & $AdbExe install -r $ApkPath
         if ($LASTEXITCODE -eq 0) {
             Write-Host "[OK] APK instalado correctamente en Meta Quest 3." -ForegroundColor Green
+            Write-Host "[OK] Busca en el modal: BUILD MELEE-OVERHAUL-2026-11-30c" -ForegroundColor Green
         } else {
             [console]::beep(400, 500)
             Write-Host "[ERROR] adb install fallo con codigo $LASTEXITCODE." -ForegroundColor Red
@@ -153,7 +188,13 @@ try {
 finally {
     if ($runGradleStop -and (Test-Path $GradleBat)) {
         Write-Host "[INFO] Deteniendo Gradle daemon..." -ForegroundColor DarkGray
+        $prevEap = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
         & $GradleBat --stop 2>&1 | Out-Null
+        $ErrorActionPreference = $prevEap
+    }
+    elseif ($Fast -and -not $DryRun) {
+        Write-Host "[INFO] FAST: Gradle daemon se mantiene vivo para el proximo build." -ForegroundColor DarkGray
     }
     if ($lockCreated -and (Test-Path $LockFile)) {
         Remove-Item -Path $LockFile -Force -ErrorAction SilentlyContinue

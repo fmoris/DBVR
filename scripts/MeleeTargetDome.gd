@@ -2,6 +2,8 @@ class_name MeleeTargetDome
 extends Node3D
 
 const MeleeLoreEventScript = preload("res://scripts/MeleeLoreEventController.gd")
+const XRInputUtil = preload("res://scripts/xr_input_util.gd")
+const HexPortraitUtil = preload("res://scripts/hex_portrait_util.gd")
 
 ## MeleeTargetDome (Godot 4.3+ VR)
 ## Cúpula holográfica anime para combate Melee secuencial con economía de Ki y dominio de ronda:
@@ -146,9 +148,6 @@ var header_label: Label3D = null
 var melee_hud_anchor: Node3D = null
 var melee_visor_anchor: Node3D = null
 var melee_boxes_anchor: Node3D = null
-var action_card_anchor: Node3D = null
-var _action_card_label: Label3D = null
-var _action_card_border_mat: StandardMaterial3D = null
 var _last_role_is_attack: int = -1
 const SCENIC_ARENA_SPOTS: Array[Vector3] = [
 	Vector3(0.0, 2.5, 0.0),
@@ -234,6 +233,11 @@ var _cached_camera: Camera3D = null
 var _cached_left_ctrl: XRController3D = null
 var _cached_right_ctrl: XRController3D = null
 var _cached_desktop_sim: Node = null
+var _ki_cfg: KiEconomyConfig = null
+var _stick_state_buf: Dictionary = {"mag": 0.0, "clicked": false, "active": false, "fresh": false}
+var _vanish_info_buf: Dictionary = {"cost": 10.0, "label": ""}
+var _attack_visual_meta_buf: Dictionary = {}
+var _last_reserved_ki_shown: int = -1
 var _last_header_text: String = ""
 var _last_header_col: Color = Color(-1.0, -1.0, -1.0, -1.0)
 var _last_def_hl_key: String = ""
@@ -350,51 +354,19 @@ func _refresh_cached_refs() -> void:
 
 
 func _ctrl_pressed(ctrl: XRController3D, action: StringName) -> bool:
-	if not ctrl:
-		return false
-	if _cached_desktop_sim and is_instance_valid(_cached_desktop_sim) and _cached_desktop_sim.get("sim_active"):
-		return bool(_cached_desktop_sim.call("get_button_pressed", ctrl == _cached_left_ctrl, action))
-	return ctrl.is_button_pressed(action)
+	return XRInputUtil.button_pressed(ctrl, action, _cached_desktop_sim, _cached_left_ctrl)
 
 
 func _ctrl_float(ctrl: XRController3D, action: StringName) -> float:
-	if not ctrl:
-		return 0.0
-	if _cached_desktop_sim and is_instance_valid(_cached_desktop_sim) and _cached_desktop_sim.get("sim_active"):
-		return float(_cached_desktop_sim.call("get_float", ctrl == _cached_left_ctrl, action))
-	return ctrl.get_float(action)
+	return XRInputUtil.axis_float(ctrl, action, _cached_desktop_sim, _cached_left_ctrl)
 
 
 func _ctrl_vec2(ctrl: XRController3D, action: StringName) -> Vector2:
-	if not ctrl:
-		return Vector2.ZERO
-	if _cached_desktop_sim and is_instance_valid(_cached_desktop_sim) and _cached_desktop_sim.get("sim_active"):
-		return _cached_desktop_sim.call("get_vector2", ctrl == _cached_left_ctrl, action) as Vector2
-	return ctrl.get_vector2(action)
+	return XRInputUtil.axis_vec2(ctrl, action, _cached_desktop_sim, _cached_left_ctrl)
 
 
 static func resolve_hex_portrait_path(char_name: String, form_name: String = "") -> String:
-	var cn: String = char_name.to_lower()
-	var fn: String = form_name.to_lower()
-	if "vegeta" in cn:
-		if "ego" in fn or "ue" in fn:
-			return "res://assets/ui_zenkai/hex_vegeta_ue.png"
-		if "ssb" in fn or "blue" in fn:
-			return "res://assets/ui_zenkai/hex_vegeta_ssb.png"
-		if "super" in fn or "ssj2" in fn or "majin" in fn:
-			return "res://assets/ui_zenkai/hex_vegeta_super.png"
-		if "ssj" in fn:
-			return "res://assets/ui_zenkai/hex_vegeta_ssj.png"
-		return "res://assets/ui_zenkai/hex_vegeta_base.png"
-	if "ssb" in fn or "blue" in fn or "ui" in fn or "instinct" in fn:
-		return "res://assets/ui_zenkai/hex_goku_ssb.png"
-	if "ssj3" in fn:
-		return "res://assets/ui_zenkai/hex_goku_ssj3.png"
-	if "ssg" in fn or "god" in fn:
-		return "res://assets/ui_zenkai/hex_goku_ssg.png"
-	if "ssj" in fn:
-		return "res://assets/ui_zenkai/hex_goku_ssj.png"
-	return "res://assets/ui_zenkai/hex_goku_base.png"
+	return HexPortraitUtil.resolve_path(char_name, form_name)
 
 
 func _get_ui_tex(fn: String) -> Texture2D:
@@ -519,19 +491,26 @@ func _set_header(txt: String, col: Color) -> void:
 
 
 func _get_vanish_cost_and_label(fighter: Node3D) -> Dictionary:
-	var cfg_zv: KiEconomyConfig = KiEconomyConfig.get_default()
+	var cfg_zv: KiEconomyConfig = _ki_cfg if _ki_cfg else KiEconomyConfig.get_default()
 	var base_cost: float = float(cfg_zv.melee_vanish_cost) if cfg_zv.get("melee_vanish_cost") != null else 10.0
+	var cost_v: float = base_cost
+	var label_v: String = "💨 ¡Z-VANISH!"
 	if fighter and is_instance_valid(fighter):
 		var cdata: Resource = fighter.get("character_data") as Resource
 		var c_name: String = String(cdata.character_name).to_lower() if (cdata and "character_name" in cdata) else ""
 		if "goku" in c_name:
-			return { "cost": maxf(base_cost - 2.0, 4.0), "label": "💨 ¡SHUNKAN IDŌ!" }
-		if "vegeta" in c_name:
-			return { "cost": base_cost, "label": "💨 ¡ZANZOKEN!" }
-	return { "cost": base_cost, "label": "💨 ¡Z-VANISH!" }
+			cost_v = maxf(base_cost - 2.0, 4.0)
+			label_v = "💨 ¡SHUNKAN IDŌ!"
+		elif "vegeta" in c_name:
+			cost_v = base_cost
+			label_v = "💨 ¡ZANZOKEN!"
+	_vanish_info_buf["cost"] = cost_v
+	_vanish_info_buf["label"] = label_v
+	return _vanish_info_buf
 
 
 func setup(p_attacker: Node3D, p_defender: Node3D, p_duration: float = -1.0, p_max_hits: int = -1) -> void:
+	_ki_cfg = KiEconomyConfig.get_default()
 	attacker = p_attacker
 	defender = p_defender
 	is_active = true
@@ -579,7 +558,6 @@ func setup(p_attacker: Node3D, p_defender: Node3D, p_duration: float = -1.0, p_m
 	_build_visual_dome()
 	_build_target_boxes()
 	_build_header_hud()
-	_ensure_action_card()
 
 	if _lore_ctrl == null:
 		_lore_ctrl = MeleeLoreEventScript.new() as Node3D
@@ -663,60 +641,60 @@ static func evaluate_defensive_z_vanish_input(
 	return "NONE"
 
 
-static func get_attack_visual_meta(note: Dictionary) -> Dictionary:
+static func _fill_attack_visual_meta(note: Dictionary, out: Dictionary) -> Dictionary:
 	var is_hammer: bool = bool(note.get("is_hammer", false))
 	var is_v3: bool = bool(note.get("is_charged_v3", false))
 	var is_charged: bool = bool(note.get("is_charged", false))
 	var tier: String = String(note.get("tier", note.get("punch_tier", "SOLIDO"))).to_upper()
 	if is_hammer:
-		return {
-			"type": "HAMMER",
-			"icon": "🔨",
-			"tag": "🔨 MARTILLO",
-			"hud_hint": "🔨 ¡SOLO Z-VANISH (Stick)! ❌ 1M / Guardia X / Parry / Choque rotos",
-			"color": Color(0.95, 0.20, 1.0, 0.95),
-			"label_color": Color(1.0, 0.92, 0.30, 1.0),
-			"scale": 1.28
-		}
-	if is_v3:
-		return {
-			"type": "CHARGED_V3",
-			"icon": "🔥",
-			"tag": "🔥 V3",
-			"hud_hint": "🔥 Parry(Dorado+G+T) | Choque | Z-Vanish | 🐢X(-10Ki/50% chip) | ❌ 1M rota",
-			"color": Color(1.0, 0.24, 0.10, 0.95),
-			"label_color": Color(1.0, 0.62, 0.25, 1.0),
-			"scale": 1.24
-		}
-	if is_charged:
-		return {
-			"type": "CHARGED_V2",
-			"icon": "⚡",
-			"tag": "⚡ CARGADO",
-			"hud_hint": "⚡ Guardia X(+Ki) | Parry(G+T) | Choque | Z-Vanish | ❌ 1M rota",
-			"color": Color(1.0, 0.55, 0.12, 0.95),
-			"label_color": Color(1.0, 0.88, 0.35, 1.0),
-			"scale": 1.18
-		}
-	if tier == "SUAVE":
-		return {
-			"type": "QUICK_SOFT",
-			"icon": "~👊",
-			"tag": "~👊 JAB SUAVE",
-			"hud_hint": "~👊 Trigger 1 Mano | Guardia X(+Ki) | Absorbe y toma turno",
-			"color": Color(0.45, 0.80, 0.95, 0.95),
-			"label_color": Color(0.75, 0.92, 1.0, 1.0),
-			"scale": 1.08
-		}
-	return {
-		"type": "QUICK",
-		"icon": "👊",
-		"tag": "👊 RÁPIDO",
-		"hud_hint": "👊 Trigger 1 Mano | Guardia X(+Ki) | ❌ Sin Parry/Choque/Vanish",
-		"color": Color(0.20, 0.92, 1.0, 0.95),
-		"label_color": Color(0.30, 0.95, 1.0, 1.0),
-		"scale": 1.14
-	}
+		out["type"] = "HAMMER"
+		out["icon"] = "🔨"
+		out["tag"] = "🔨 MARTILLO"
+		out["hud_hint"] = "🔨 ¡SOLO Z-VANISH (Stick)! ❌ 1M / Guardia X / Parry / Choque rotos"
+		out["color"] = Color(0.95, 0.20, 1.0, 0.95)
+		out["label_color"] = Color(1.0, 0.92, 0.30, 1.0)
+		out["scale"] = 1.28
+	elif is_v3:
+		out["type"] = "CHARGED_V3"
+		out["icon"] = "🔥"
+		out["tag"] = "🔥 V3"
+		out["hud_hint"] = "🔥 Parry(Dorado+G+T) | Choque | Z-Vanish | 🐢X(-10Ki/50% chip) | ❌ 1M rota"
+		out["color"] = Color(1.0, 0.24, 0.10, 0.95)
+		out["label_color"] = Color(1.0, 0.62, 0.25, 1.0)
+		out["scale"] = 1.24
+	elif is_charged:
+		out["type"] = "CHARGED_V2"
+		out["icon"] = "⚡"
+		out["tag"] = "⚡ CARGADO"
+		out["hud_hint"] = "⚡ Guardia X(+Ki) | Parry(G+T) | Choque | Z-Vanish | ❌ 1M rota"
+		out["color"] = Color(1.0, 0.55, 0.12, 0.95)
+		out["label_color"] = Color(1.0, 0.88, 0.35, 1.0)
+		out["scale"] = 1.18
+	elif tier == "SUAVE":
+		out["type"] = "QUICK_SOFT"
+		out["icon"] = "~👊"
+		out["tag"] = "~👊 JAB SUAVE"
+		out["hud_hint"] = "~👊 Trigger 1 Mano | Guardia X(+Ki) | Absorbe y toma turno"
+		out["color"] = Color(0.45, 0.80, 0.95, 0.95)
+		out["label_color"] = Color(0.75, 0.92, 1.0, 1.0)
+		out["scale"] = 1.08
+	else:
+		out["type"] = "QUICK"
+		out["icon"] = "👊"
+		out["tag"] = "👊 RÁPIDO"
+		out["hud_hint"] = "👊 Trigger 1 Mano | Guardia X(+Ki) | ❌ Sin Parry/Choque/Vanish"
+		out["color"] = Color(0.20, 0.92, 1.0, 0.95)
+		out["label_color"] = Color(0.30, 0.95, 1.0, 1.0)
+		out["scale"] = 1.14
+	return out
+
+
+static func get_attack_visual_meta(note: Dictionary) -> Dictionary:
+	return _fill_attack_visual_meta(note, {})
+
+
+func _get_attack_visual_meta_cached(note: Dictionary) -> Dictionary:
+	return _fill_attack_visual_meta(note, _attack_visual_meta_buf)
 
 
 static func should_jab_lack_intent_turnover(clean_hits: int, clean_soft_hits: int, clean_charged_hits: int, clean_sonic_hits: int) -> bool:
@@ -981,7 +959,6 @@ func start_attack_phase(p_attacker: Node3D, p_defender: Node3D, p_duration: floa
 			attack_intro_pause_timer = 0.45
 			_show_center_turn_prompt("¡TE TOCA ATACAR!", "GOLPEA LOS CIRCULOS (%d GOLPES)" % max_allowed_hits, Color(1.0, 0.72, 0.18), 0.85, 2)
 
-	print("[BulletTimeDome] Ataque listo: %d golpes permitidos en %.2fs." % [max_allowed_hits, duration])
 
 
 func _set_single_zone_shape(zone: Dictionary, role: String) -> void:
@@ -1233,47 +1210,16 @@ func _tick_zone_outcomes(real_dt: float) -> void:
 			_sync_simultaneous_zone_visuals()
 
 
-func _ensure_action_card() -> void:
-	# Cine Anime Minimalista: tarjeta lateral de texto desactivada para mantener la vista 100% limpia
-	if action_card_anchor and is_instance_valid(action_card_anchor):
-		action_card_anchor.visible = false
-
-
-func _update_action_card(_is_attack_mode: bool) -> void:
-	if action_card_anchor and is_instance_valid(action_card_anchor):
-		action_card_anchor.visible = false
-
-
 func _apply_role_dome_tint(player_attacks: bool) -> void:
 	var role_int: int = 1 if player_attacks else 0
 	if role_int != _last_role_is_attack:
 		_last_role_is_attack = role_int
 		_apply_zone_role_shapes(player_attacks)
-		_update_action_card(player_attacks)
 	if not dome_mesh or not is_instance_valid(dome_mesh):
 		return
 	var mat: StandardMaterial3D = dome_mesh.material_override as StandardMaterial3D
 	if mat:
 		mat.albedo_color = Color(1.0, 0.28, 0.12, 0.11) if player_attacks else Color(0.15, 0.72, 1.0, 0.11)
-
-
-func _get_pips_string(total: int) -> String:
-	var n: int = maxi(total, pip_results.size())
-	if n <= 0:
-		return ""
-	var out: String = ""
-	for i in range(n):
-		if i < pip_results.size():
-			match pip_results[i]:
-				"hit": out += "💥"
-				"blocked": out += "🛡"
-				"clash": out += "⚡"
-				_: out += "·"
-		else:
-			out += "○"
-		if i < n - 1:
-			out += " "
-	return "[%s]" % out
 
 
 func _spawn_impact_popup(_world_pos: Vector3, txt: String, col: Color, force_camera_child: bool = false) -> void:
@@ -1364,7 +1310,7 @@ func _begin_phase_transition(mode: String, wait_sec: float, msg: String, col: Co
 	_apply_role_dome_tint(player_will_attack)
 	if audio_player:
 		audio_player.pitch_scale = 1.15 if player_will_attack else 0.85
-		AudioActionManager.play_action("common.block_perfect", audio_player)
+		AudioActionManager.play_action("common.melee_swing", audio_player)
 	if player_will_attack:
 		_pulse_player_hand(0, 150.0, 0.75, 0.14)
 		_pulse_player_hand(1, 150.0, 0.75, 0.14)
@@ -1394,7 +1340,8 @@ func _begin_phase_transition(mode: String, wait_sec: float, msg: String, col: Co
 
 func _process_phase_transition(delta: float) -> void:
 	_update_dome_transform_for_defender()
-	transition_timer -= delta
+	var real_dt_tr: float = maxf(delta / maxf(Engine.time_scale, 0.01), 0.001)
+	transition_timer -= real_dt_tr
 	if transition_timer > 0.0:
 		return
 
@@ -1465,7 +1412,8 @@ func _update_sequential_target_highlights(skip_tint_zone_id: int = -1) -> void:
 				if int(hits[idx].get("zone_id", -1)) == z_id:
 					last_step_on_zone = idx + 1
 			if last_step_on_zone > 0:
-				step_lbl.text = "✓%d" % last_step_on_zone
+				var rem_on_zone: int = compute_remaining_attack_hits(max_allowed_hits, last_step_on_zone)
+				step_lbl.text = "%d" % rem_on_zone
 				step_lbl.modulate = Color(1.0, 0.95, 0.25, 1.0)
 				step_lbl.visible = true
 			else:
@@ -1525,9 +1473,7 @@ func _update_defense_zone_highlights(active_zone_id: int, step_num: int, next_zo
 
 func _process(delta: float) -> void:
 	if _hitstop_end_msec > 0 and Time.get_ticks_msec() >= _hitstop_end_msec:
-		_hitstop_end_msec = 0
-		if Engine.time_scale < 1.0:
-			Engine.time_scale = 1.0
+		_reset_dome_hitstop_timescale()
 
 	if not is_active:
 		return
@@ -1626,40 +1572,17 @@ func _process_attack_recording(delta: float) -> void:
 			start_defense_phase()
 
 
-func _refresh_attack_counter_label(rem_hits: int) -> void:
+func _refresh_attack_counter_label(_rem_hits: int) -> void:
+	# Remaining hits live on zone step_label circles; keep this label hidden.
 	if not _attack_counter_label or not is_instance_valid(_attack_counter_label):
 		return
-	var show_cnt: bool = (phase == DomePhase.ATTACK_RECORDING) and attacker != null and is_instance_valid(attacker) and bool(attacker.get("is_player")) and rem_hits > 0
-	if not show_cnt:
-		_attack_counter_label.visible = false
-		_attack_counter_label.scale = Vector3.ONE
-		if _attack_counter_tween and is_instance_valid(_attack_counter_tween):
-			_attack_counter_tween.kill()
-			_attack_counter_tween = null
-		_last_shown_attack_rem = -1
-		return
-	_attack_counter_label.visible = true
-	if rem_hits == _last_shown_attack_rem:
-		return
-	var prev_rem: int = _last_shown_attack_rem
-	_last_shown_attack_rem = rem_hits
-	if rem_hits == 1:
-		_attack_counter_label.text = "1 ¡ULTIMO!"
-		_attack_counter_label.modulate = Color(1.0, 0.38, 0.16, 1.0)
-	elif rem_hits == max_allowed_hits:
-		_attack_counter_label.text = "%d GOLPES" % rem_hits
-		_attack_counter_label.modulate = Color(1.0, 0.92, 0.28, 1.0)
-	else:
-		_attack_counter_label.text = "%d RESTAN" % rem_hits
-		_attack_counter_label.modulate = Color(1.0, 0.80, 0.22, 1.0)
-
-	if prev_rem > rem_hits and is_inside_tree():
-		if _attack_counter_tween and is_instance_valid(_attack_counter_tween):
-			_attack_counter_tween.kill()
-		_attack_counter_label.scale = Vector3.ONE
-		_attack_counter_tween = create_tween().set_ignore_time_scale(true)
-		_attack_counter_tween.tween_property(_attack_counter_label, "scale", Vector3.ONE * 1.38, 0.07).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-		_attack_counter_tween.tween_property(_attack_counter_label, "scale", Vector3.ONE, 0.10).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	_attack_counter_label.visible = false
+	_attack_counter_label.text = ""
+	_attack_counter_label.scale = Vector3.ONE
+	if _attack_counter_tween and is_instance_valid(_attack_counter_tween):
+		_attack_counter_tween.kill()
+		_attack_counter_tween = null
+	_last_shown_attack_rem = -1
 
 
 func _refresh_header_hud(is_charging_hammer: bool = false, active_zone_name: String = "", step_num: int = 0, remaining: float = 0.0, active_note: Dictionary = {}) -> void:
@@ -1674,17 +1597,15 @@ func _refresh_header_hud(is_charging_hammer: bool = false, active_zone_name: Str
 			_set_header("🔨 ¡BAJA AMBOS PUÑOS!", Color(0.95, 0.35, 1.0))
 			return
 		if is_charging_hammer:
-			_refresh_flank_stamp("ATTACK", {}, rem_hits, max_allowed_hits, "🔨 CARGANDO · %d" % rem_hits)
+			_refresh_flank_stamp("ATTACK", {}, rem_hits, max_allowed_hits, "🔨 CARGANDO")
 			_set_header("🔨 MARTILLAZO...", Color(0.95, 0.45, 1.0))
 			return
 		var max_fist_charge: float = maxf(fist_charge_times[0], fist_charge_times[1])
-		var atk_stamp: String = "⚔️ RESTAN %d" % rem_hits
+		var atk_stamp: String = ""
 		if max_fist_charge >= 1.10:
-			atk_stamp = "🔥 V3 · RESTAN %d" % rem_hits
+			atk_stamp = "🔥 V3"
 		elif max_fist_charge >= 0.50:
-			atk_stamp = "⚡ RESTAN %d" % rem_hits
-		elif hits.size() >= 1:
-			atk_stamp = "⚔️ RESTAN %d · [A/X]" % rem_hits
+			atk_stamp = "⚡"
 		_refresh_flank_stamp("ATTACK", {}, rem_hits, max_allowed_hits, atk_stamp)
 		# Mitad superior limpia: solo mostrar cinta si hay feedback breve
 		if not last_action_feedback.is_empty():
@@ -1699,12 +1620,10 @@ func _refresh_header_hud(is_charging_hammer: bool = false, active_zone_name: Str
 			_apply_role_dome_tint(false)
 			_refresh_flank_stamp("DEFEND", active_note, step_num, hits.size())
 			var def_ki_now: float = float(defender.get("current_ki")) if defender.get("current_ki") != null else 0.0
-			var cfg_ew_h: KiEconomyConfig = KiEconomyConfig.get_default()
+			var cfg_ew_h: KiEconomyConfig = _ki_cfg if _ki_cfg else KiEconomyConfig.get_default()
 			var kiai_cost_h: float = float(cfg_ew_h.melee_explosive_wave_cost) if cfg_ew_h.get("melee_explosive_wave_cost") != null else 16.0
 			if _round_unblocked_hits_taken >= 2 and def_ki_now >= kiai_cost_h:
 				_set_header("🔥 ¡ABRE BRAZOS+2 GRIPS = KIAI (-%d Ki)!" % int(kiai_cost_h), Color(0.25, 0.96, 1.0))
-			elif not _def_stick_diag_str.is_empty():
-				_set_header(_def_stick_diag_str.strip_edges(), Color(0.95, 0.90, 0.35))
 			elif not last_action_feedback.is_empty():
 				_set_header(last_action_feedback, Color(0.92, 0.98, 1.0))
 			else:
@@ -1726,7 +1645,7 @@ func _refresh_header_hud(is_charging_hammer: bool = false, active_zone_name: Str
 
 
 # ==============================================================================
-# FASE 2: DEFENSA RÍTMICA SECUENCIAL (1.25s POR GOLPE)
+# FASE 2: DEFENSA RÍTMICA SECUENCIAL (NOTE_CADENCE_SEC = 0.90s POR GOLPE)
 # ==============================================================================
 
 func _compute_note_prewarn_sec(note: Dictionary) -> float:
@@ -1793,13 +1712,13 @@ func start_defense_phase() -> void:
 			var lc_sd: XRController3D = _get_controller("LeftHand")
 			var rc_sd: XRController3D = _get_controller("RightHand")
 			if lc_sd:
-				def_grip_l = _ctrl_float(lc_sd, &"grip") > 0.50 or _ctrl_pressed(lc_sd, &"grip_click")
-				def_trig_l = _ctrl_float(lc_sd, &"trigger") > 0.50 or _ctrl_pressed(lc_sd, &"trigger_click")
+				def_grip_l = _ctrl_float(lc_sd, &"grip") > XRInputUtil.DOME_FIST_GRIP or _ctrl_pressed(lc_sd, &"grip_click")
+				def_trig_l = _ctrl_float(lc_sd, &"trigger") > XRInputUtil.DOME_FIST_TRIGGER or _ctrl_pressed(lc_sd, &"trigger_click")
 				prev_grip_l = def_grip_l
 				prev_trig_l = def_trig_l
 			if rc_sd:
-				def_grip_r = _ctrl_float(rc_sd, &"grip") > 0.50 or _ctrl_pressed(rc_sd, &"grip_click")
-				def_trig_r = _ctrl_float(rc_sd, &"trigger") > 0.50 or _ctrl_pressed(rc_sd, &"trigger_click")
+				def_grip_r = _ctrl_float(rc_sd, &"grip") > XRInputUtil.DOME_FIST_GRIP or _ctrl_pressed(rc_sd, &"grip_click")
+				def_trig_r = _ctrl_float(rc_sd, &"trigger") > XRInputUtil.DOME_FIST_TRIGGER or _ctrl_pressed(rc_sd, &"trigger_click")
 				prev_grip_r = def_grip_r
 				prev_trig_r = def_trig_r
 	_pending_finisher_mode = ""
@@ -1855,22 +1774,23 @@ func _read_defender_stick_state() -> Dictionary:
 	var stick_active: bool = stick_clicked or stick_mag >= 0.50
 	var stick_fresh: bool = stick_active and not _def_stick_prev
 	_def_stick_prev = stick_active
+	# Diagnóstico interno / suite (no se muestra en header FOV — ver _refresh_header_hud).
 	if stick_clicked:
 		_def_stick_diag_str = " [🕹️ CLICK]"
 	elif stick_mag >= 0.15:
 		_def_stick_diag_str = " [🕹️ %.2f]" % stick_mag
 	else:
 		_def_stick_diag_str = ""
-	return {
-		"mag": stick_mag,
-		"clicked": stick_clicked,
-		"active": stick_active,
-		"fresh": stick_fresh
-	}
+	_stick_state_buf["mag"] = stick_mag
+	_stick_state_buf["clicked"] = stick_clicked
+	_stick_state_buf["active"] = stick_active
+	_stick_state_buf["fresh"] = stick_fresh
+	return _stick_state_buf
 
 
 func _process_defense_rhythm(delta: float) -> void:
-	defense_timer += delta
+	var real_dt_def: float = maxf(delta / maxf(Engine.time_scale, 0.01), 0.001)
+	defense_timer += real_dt_def
 	_update_dome_transform_for_defender()
 	_update_defender_velocities(delta)
 	_update_defender_input_buffers(delta)
@@ -1884,10 +1804,17 @@ func _process_defense_rhythm(delta: float) -> void:
 	var all_resolved: bool = (first_unresolved_idx == -1)
 	var is_def_crashed: bool = defender_is_defenseless or (defender != null and is_instance_valid(defender) and bool(defender.get("is_defenseless_crash")))
 	var defender_is_player: bool = (defender != null and is_instance_valid(defender) and bool(defender.get("is_player")))
-	var stick_state: Dictionary = _read_defender_stick_state() if defender_is_player else { "mag": 0.0, "clicked": false, "active": false, "fresh": false }
-	if not defender_is_player:
+	var stick_state: Dictionary
+	if defender_is_player:
+		stick_state = _read_defender_stick_state()
+	else:
 		_def_stick_prev = false
 		_def_stick_diag_str = ""
+		_stick_state_buf["mag"] = 0.0
+		_stick_state_buf["clicked"] = false
+		_stick_state_buf["active"] = false
+		_stick_state_buf["fresh"] = false
+		stick_state = _stick_state_buf
 
 	# Onda Explosiva (Kiai de Emergencia) al recibir >= 2 golpes sin bloquear en la ronda (máx. 1 por cúpula)
 	if defender_is_player and not is_def_crashed and not _explosive_wave_used_this_dome and _round_unblocked_hits_taken >= 2 and _lore_ctrl and not bool(_lore_ctrl.get("is_event_active")):
@@ -1912,7 +1839,7 @@ func _process_defense_rhythm(delta: float) -> void:
 		var is_heavy: bool = bool(active_note.get("is_charged", false)) or bool(active_note.get("is_charged_v3", false))
 		var is_hammer: bool = bool(active_note.get("is_hammer", false))
 		var is_v3_hl: bool = bool(active_note.get("is_charged_v3", false))
-		var active_meta: Dictionary = get_attack_visual_meta(active_note)
+		var active_meta: Dictionary = _get_attack_visual_meta_cached(active_note)
 		_update_defense_zone_highlights(active_z_id, first_unresolved_idx + 1, next_z_id, is_heavy, is_hammer, is_v3_hl, String(active_meta.get("icon", "")))
 
 		var remaining: float = maxf(defense_total_duration - defense_timer, 0.0)
@@ -2012,7 +1939,6 @@ func _process_defense_rhythm(delta: float) -> void:
 				"EXECUTE":
 					_def_stick_used_for_note_idx = first_unresolved_idx
 					_consume_defender_note_buffers()
-					print("[ZVanish] EXECUTE t_diff=%.2f mag=%.2f click=%s ki=%.1f" % [t_diff, stick_mag_now, str(stick_clicked_now), cur_def_ki])
 					_resolve_defensive_z_vanish(active_note, active_zone)
 					return
 				"EARLY_FAIL":
@@ -2028,14 +1954,12 @@ func _process_defense_rhythm(delta: float) -> void:
 					_pulse_defender_both_hands(95.0, 0.55, 0.14)
 					last_action_feedback = "❌ ¡Z-VANISH MUY PRONTO! (Espera VERDE)"
 					_spawn_impact_popup(zone_pos_zv, "❌ ¡MUY PRONTO! FALLO Z-VANISH", Color(1.0, 0.16, 0.12))
-					print("[ZVanish] EARLY_FAIL t_diff=%.2f mag=%.2f click=%s" % [t_diff, stick_mag_now, str(stick_clicked_now)])
 				"NO_KI":
 					if not bool(active_note.get("zv_noki_hint_shown", false)):
 						active_note["zv_noki_hint_shown"] = true
 						last_action_feedback = "⚠️ ¡SIN KI PARA Z-VANISH! (%d/%d Ki)" % [int(cur_def_ki), int(vanish_cost)]
 						_spawn_impact_popup(zone_pos_zv, "⚠️ ¡SIN KI PARA Z-VANISH! (%d/%d)" % [int(cur_def_ki), int(vanish_cost)], Color(1.0, 0.35, 0.15))
 						_pulse_defender_both_hands(110.0, 0.55, 0.08)
-						print("[ZVanish] NO_KI t_diff=%.2f ki=%.1f cost=%.1f" % [t_diff, cur_def_ki, vanish_cost])
 				"BLOCKED_QUICK":
 					if not bool(active_note.get("zv_quick_hint_shown", false)):
 						active_note["zv_quick_hint_shown"] = true
@@ -2161,7 +2085,8 @@ func _process_defense_rhythm(delta: float) -> void:
 
 
 func _resolve_perfect_parry(note: Dictionary, zone: Dictionary) -> void:
-	_pay_attack_note_ki_if_needed(note)
+	# Cobrar toda la reserva del combo abortado (notas aún no pagadas), no solo la nota del parry.
+	_pay_all_unpaid_attack_notes()
 	note["resolved"] = true
 	consecutive_guard_hits = 0
 	var ring: MeshInstance3D = zone.get("timing_ring") as MeshInstance3D
@@ -2222,7 +2147,7 @@ func _resolve_perfect_parry(note: Dictionary, zone: Dictionary) -> void:
 	pending_attack_penalty = 0
 	if pp_underdog_comeback:
 		_comeback_momentum_active = true
-	restart_as_attacker(pp_underdog_comeback)
+	restart_as_attacker(pp_underdog_comeback, true)
 
 
 func _pay_attack_note_ki_if_needed(note: Dictionary) -> float:
@@ -2233,6 +2158,16 @@ func _pay_attack_note_ki_if_needed(note: Dictionary) -> float:
 	if cost > 0.0 and attacker and is_instance_valid(attacker):
 		_modify_fighter_ki(attacker, -cost)
 	return cost
+
+
+## Cobra el Ki diferido de todas las notas aún no pagadas (p. ej. parry mid-combo).
+func _pay_all_unpaid_attack_notes() -> float:
+	var paid_total: float = 0.0
+	for h in hits:
+		if h is Dictionary:
+			paid_total += _pay_attack_note_ki_if_needed(h as Dictionary)
+	_declared_ki_reserved = 0.0
+	return paid_total
 
 
 func _resolve_fist_clash(note: Dictionary, zone: Dictionary, hand_idx: int) -> void:
@@ -2334,7 +2269,7 @@ func _resolve_fist_clash(note: Dictionary, zone: Dictionary, hand_idx: int) -> v
 			audio_player.global_position = zone_pos
 			audio_player.pitch_scale = 0.88
 			AudioActionManager.play_action("common.melee_hit_heavy", audio_player)
-		_spawn_hit_spark(zone_pos)
+		_spawn_hit_spark(zone_pos, note)
 		_pulse_defender_hand(hand_idx, 160.0, 0.75, 0.14)
 		var lat_cl: Vector3 = _duel_axis.cross(Vector3.UP).normalized() * (1.0 if hand_idx == 1 else -1.0)
 		var atk_to_def_fc: Vector3 = (-_duel_axis if (defender and is_instance_valid(defender) and bool(defender.get("is_player"))) else _duel_axis)
@@ -2719,6 +2654,10 @@ func _resolve_unblocked_hit(note: Dictionary, zone: Dictionary, custom_popup: St
 				_modify_fighter_ki(attacker, 2.0)
 		if defender.has_method("take_hit"):
 			defender.take_hit(raw_dmg_scaled, atk_to_def_uh, not is_soft_jab)
+		if attacker and attacker.has_method("note_melee_super_meter"):
+			attacker.note_melee_super_meter(true)
+		if defender.has_method("note_melee_super_meter"):
+			defender.note_melee_super_meter(false)
 		if defender.get("procedural_animator"):
 			defender.procedural_animator.trigger_hit_flinch(0.75 if (is_hammer or is_v3) else (0.25 if is_soft_jab else 0.45), atk_to_def_uh)
 
@@ -2733,7 +2672,7 @@ func _resolve_unblocked_hit(note: Dictionary, zone: Dictionary, custom_popup: St
 		AudioActionManager.play_action(act_id, audio_player)
 
 	_pulse_defender_both_hands(200.0, 0.80, 0.14)
-	_spawn_hit_spark(zone_pos)
+	_spawn_hit_spark(zone_pos, note)
 
 	note["defense_score"] = 0.0
 	var refund_tag: String = " (+%d Ki)" % int(note_refund) if note_refund > 0.0 else ""
@@ -3049,7 +2988,7 @@ func _execute_unblockable_ki_break_hit(swing_vel: float) -> void:
 	if ki_break_attacker and is_instance_valid(ki_break_attacker) and ki_break_attacker.has_method("increase_np"):
 		ki_break_attacker.increase_np(250.0 * float(prof_kb["bp_gain_mult"]))
 	if target_zones.size() > 1:
-		_spawn_hit_spark(target_zones[1]["node"].global_position)
+		_spawn_hit_spark(target_zones[1]["node"].global_position, {"is_charged_v3": true})
 
 	_trigger_finisher_and_close("ki_break_launch", swing_vel)
 
@@ -3087,10 +3026,11 @@ func _set_target_zones_visible(v: bool) -> void:
 		var zn: Node3D = zone.get("node") as Node3D
 		if zn and is_instance_valid(zn):
 			zn.visible = v
+	# Flank HUD retired: remaining lives on zone circles; never re-show side columns.
 	if _flank_pips_root and is_instance_valid(_flank_pips_root):
-		_flank_pips_root.visible = v
+		_flank_pips_root.visible = false
 	if _flank_stamp_root and is_instance_valid(_flank_stamp_root):
-		_flank_stamp_root.visible = v
+		_flank_stamp_root.visible = false
 	if _header_obi_mesh and is_instance_valid(_header_obi_mesh) and not v:
 		_header_obi_mesh.visible = false
 	if not v:
@@ -3101,9 +3041,9 @@ func _start_lore_event(event_type: int, return_mode: String) -> void:
 	if not is_active or not _lore_ctrl or bool(_lore_ctrl.get("is_event_active")):
 		return
 	var prev_phase: DomePhase = phase
+	# Lore minijuegos corren a tiempo real; la cúpula activa posee el clock (no hay Follow-Up concurrente).
 	_hitstop_end_msec = 0
-	if Engine.time_scale < 1.0:
-		Engine.time_scale = 1.0
+	Engine.time_scale = 1.0
 	_last_lore_event_type = event_type
 	_lore_return_mode = return_mode
 	_has_prev_atk_local = false
@@ -3118,8 +3058,6 @@ func _start_lore_event(event_type: int, return_mode: String) -> void:
 			header_label.visible = false
 	elif header_label and is_instance_valid(header_label):
 		header_label.visible = false
-	if action_card_anchor and is_instance_valid(action_card_anchor):
-		action_card_anchor.visible = false
 	var started: bool = bool(_lore_ctrl.call("start_event", event_type, self, attacker, defender))
 	if not started:
 		phase = prev_phase
@@ -3128,8 +3066,6 @@ func _start_lore_event(event_type: int, return_mode: String) -> void:
 			melee_hud_anchor.visible = true
 		if header_label and is_instance_valid(header_label):
 			header_label.visible = true
-		if action_card_anchor and is_instance_valid(action_card_anchor):
-			action_card_anchor.visible = true
 	elif event_type == MeleeLoreEventScript.LoreEventType.FIST_FLURRY_CLASH:
 		_flurry_clash_cooldown_melees = 2
 
@@ -3181,6 +3117,7 @@ func _close_dome_with_separation(sep_dist: float, reason_msg: String = "") -> vo
 	emit_signal("bullet_time_completed", [], Vector3.ZERO)
 	if dome_mesh and is_instance_valid(dome_mesh):
 		var tw := create_tween()
+		tw.set_ignore_time_scale(true)
 		tw.tween_property(dome_mesh, "scale", Vector3.ZERO, 0.12).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_IN)
 		tw.tween_callback(queue_free)
 	else:
@@ -3194,9 +3131,7 @@ func _on_lore_event_finished(event_type: int, outcome: Dictionary) -> void:
 	if act == "meteor_crater":
 		is_active = false
 		_kill_surge_tween()
-		_hitstop_end_msec = 0
-		if Engine.time_scale < 1.0:
-			Engine.time_scale = 1.0
+		_reset_dome_hitstop_timescale()
 		phase = DomePhase.COMPLETED
 		_hide_all_charge_spheres()
 		_reset_all_timing_rings()
@@ -3214,8 +3149,6 @@ func _on_lore_event_finished(event_type: int, outcome: Dictionary) -> void:
 			melee_hud_anchor.visible = true
 		if header_label and is_instance_valid(header_label):
 			header_label.visible = true
-		if action_card_anchor and is_instance_valid(action_card_anchor):
-			action_card_anchor.visible = true
 		var winner: Node3D = outcome.get("winner") as Node3D
 		var loser: Node3D = outcome.get("loser") as Node3D
 		if winner and is_instance_valid(winner) and loser and is_instance_valid(loser):
@@ -3257,8 +3190,6 @@ func _on_lore_event_finished(event_type: int, outcome: Dictionary) -> void:
 		melee_hud_anchor.visible = true
 	if header_label and is_instance_valid(header_label):
 		header_label.visible = true
-	if action_card_anchor and is_instance_valid(action_card_anchor):
-		action_card_anchor.visible = true
 	if _lore_return_mode in ["combo_mid", "guard_break", "z_vanish_war"] and _has_unresolved_notes():
 		_resync_unresolved_defense_notes(0.70)
 		phase = DomePhase.DEFENSE_RHYTHM
@@ -3270,7 +3201,11 @@ func _on_lore_event_finished(event_type: int, outcome: Dictionary) -> void:
 func evaluate_round_outcome() -> void:
 	if not is_active:
 		return
-	_tutorial_controls_shown = true
+	if not _tutorial_controls_shown:
+		_tutorial_controls_shown = true
+		_show_center_turn_prompt("MELEE", "G+T golpea · Stick Z-Vanish · X guardia", Color(0.85, 0.95, 1.0), 0.70, 1)
+	else:
+		_tutorial_controls_shown = true
 	_comeback_momentum_active = false
 	if _check_ki_break_after_note():
 		_declared_full_combo = false
@@ -3310,10 +3245,15 @@ func evaluate_round_outcome() -> void:
 
 	# Bono Momentum (+18 Ki): diferido hasta la evaluación real tras conectar mayoría limpia del combo completo
 	if was_full_combo and n_hits_chk >= 2 and clean_hits >= ceili(float(n_hits_chk) * 0.60):
-		var cfg_mom: KiEconomyConfig = KiEconomyConfig.get_default()
+		var cfg_mom: KiEconomyConfig = _ki_cfg if _ki_cfg else KiEconomyConfig.get_default()
 		var momentum_bonus: float = float(cfg_mom.melee_dome_complete_ki_bonus) if cfg_mom.get("melee_dome_complete_ki_bonus") != null else 18.0
 		_modify_fighter_ki(attacker, momentum_bonus)
 		_spawn_impact_popup(global_position, "⚡ +%d KI MOMENTUM!" % int(momentum_bonus), Color(0.35, 0.96, 1.0))
+		_show_center_turn_prompt("¡MOMENTUM!", "+%d KI POR COMBO LIMPIO" % int(momentum_bonus), Color(0.35, 0.96, 1.0), 0.75, 3)
+		if attacker and is_instance_valid(attacker) and bool(attacker.get("is_player")):
+			_pulse_player_both_hands(165.0, 0.72, 0.12)
+		elif defender and is_instance_valid(defender) and bool(defender.get("is_player")):
+			_pulse_defender_both_hands(130.0, 0.50, 0.10)
 
 	# Regla #1 (Jabs sin intención / golpes normales sin Cargado ni Sónico): el defensor absorbe y toma el turno ofensivo
 	if should_jab_lack_intent_turnover(clean_hits, clean_soft_hits, clean_charged_hits, clean_sonic_hits):
@@ -3444,14 +3384,6 @@ func start_simultaneous_exchange() -> void:
 	last_action_feedback = ""
 	_last_role_is_attack = -1
 
-	if _action_card_label and is_instance_valid(_action_card_label):
-		var cfg_sim_card: KiEconomyConfig = KiEconomyConfig.get_default()
-		var sim_q_cost: int = int(cfg_sim_card.melee_quick_cost) if cfg_sim_card.get("melee_quick_cost") != null else 3
-		var sim_cl_ki: int = int(cfg_sim_card.melee_sim_clash_ki_reward) if cfg_sim_card.get("melee_sim_clash_ki_reward") != null else 8
-		if _action_card_border_mat:
-			_action_card_border_mat.albedo_color = Color(1.0, 0.85, 0.18, 0.95)
-		_action_card_label.modulate = Color(1.0, 0.96, 0.72)
-		_action_card_label.text = "⚡ INTERCAMBIO SIMULTÁNEO ANIME\n• Golpea ⭕/💥 con puño (G+T): -%d Ki | 💥 Choque = +%d Ki ambos (¡puede desatar Ráfaga!)\n• Bloquea ⬜ con Trigger (Verde) o G+T rápido (¡CHOQUE!) / Dorado (¡PARRY!)\n• Gana el primero en 4 golpes, Parry o dejar sin Ki!" % [sim_q_cost, sim_cl_ki]
 
 	_spawn_simultaneous_node("ATTACK")
 	_spawn_simultaneous_node("DEFEND")
@@ -3693,8 +3625,8 @@ func _process_simultaneous_exchange(delta: float) -> void:
 			_sim_origin_local[0] = l_loc
 			_sim_origin_depth[0] = l_depth_s
 			_sim_origin_init[0] = true
-		def_grip_l = _ctrl_float(l_ctrl, &"grip") > 0.50 or _ctrl_pressed(l_ctrl, &"grip_click")
-		def_trig_l = _ctrl_float(l_ctrl, &"trigger") > 0.50 or _ctrl_pressed(l_ctrl, &"trigger_click")
+		def_grip_l = _ctrl_float(l_ctrl, &"grip") > XRInputUtil.DOME_FIST_GRIP or _ctrl_pressed(l_ctrl, &"grip_click")
+		def_trig_l = _ctrl_float(l_ctrl, &"trigger") > XRInputUtil.DOME_FIST_TRIGGER or _ctrl_pressed(l_ctrl, &"trigger_click")
 		if def_grip_l and not prev_grip_l:
 			buffer_grip_timer_l = 0.12
 		if def_trig_l and not prev_trig_l:
@@ -3716,8 +3648,8 @@ func _process_simultaneous_exchange(delta: float) -> void:
 			_sim_origin_local[1] = r_loc
 			_sim_origin_depth[1] = r_depth_s
 			_sim_origin_init[1] = true
-		def_grip_r = _ctrl_float(r_ctrl, &"grip") > 0.50 or _ctrl_pressed(r_ctrl, &"grip_click")
-		def_trig_r = _ctrl_float(r_ctrl, &"trigger") > 0.50 or _ctrl_pressed(r_ctrl, &"trigger_click")
+		def_grip_r = _ctrl_float(r_ctrl, &"grip") > XRInputUtil.DOME_FIST_GRIP or _ctrl_pressed(r_ctrl, &"grip_click")
+		def_trig_r = _ctrl_float(r_ctrl, &"trigger") > XRInputUtil.DOME_FIST_TRIGGER or _ctrl_pressed(r_ctrl, &"trigger_click")
 		if def_grip_r and not prev_grip_r:
 			buffer_grip_timer_r = 0.12
 		if def_trig_r and not prev_trig_r:
@@ -3788,7 +3720,7 @@ func _process_simultaneous_exchange(delta: float) -> void:
 						p_node.increase_np(200.0 * float(prof_pa["bp_gain_mult"]))
 					if ai_node.get("procedural_animator"):
 						ai_node.procedural_animator.trigger_hit_flinch(0.65, _duel_axis)
-					_spawn_hit_spark(z_pos)
+					_spawn_hit_spark(z_pos, {"tier": "SUAVE"})
 					if audio_player:
 						audio_player.global_position = z_pos
 						audio_player.pitch_scale = 1.0
@@ -4110,7 +4042,7 @@ func generate_ai_attack_sequence() -> void:
 # INVERSIÓN DE ROLES (TURNOVER) Y FINALIZACIÓN
 # ==============================================================================
 
-func restart_as_attacker(keep_comeback_momentum: bool = false) -> void:
+func restart_as_attacker(keep_comeback_momentum: bool = false, from_perfect_parry: bool = false) -> void:
 	var temp: Node3D = attacker
 	attacker = defender
 	defender = temp
@@ -4120,8 +4052,9 @@ func restart_as_attacker(keep_comeback_momentum: bool = false) -> void:
 		_comeback_momentum_active = false
 	last_action_feedback = ""
 
-	emit_signal("perfect_parry_triggered", attacker, defender)
-	print("[BulletTimeDome] 🔄 Cambio de turno. Nuevo atacante: %s" % [attacker.name if attacker else "None"])
+	# Solo el path de Parry Perfecto emite esta señal (no jab-turnover ni dominio de ronda).
+	if from_perfect_parry:
+		emit_signal("perfect_parry_triggered", attacker, defender)
 	start_attack_phase(attacker, defender)
 
 
@@ -4201,8 +4134,8 @@ func _update_defender_input_buffers(delta: float) -> void:
 	var right_ctrl: XRController3D = _get_controller("RightHand")
 
 	if left_ctrl:
-		def_grip_l = _ctrl_float(left_ctrl, &"grip") > 0.50 or _ctrl_pressed(left_ctrl, &"grip_click")
-		def_trig_l = _ctrl_float(left_ctrl, &"trigger") > 0.50 or _ctrl_pressed(left_ctrl, &"trigger_click")
+		def_grip_l = _ctrl_float(left_ctrl, &"grip") > XRInputUtil.DOME_FIST_GRIP or _ctrl_pressed(left_ctrl, &"grip_click")
+		def_trig_l = _ctrl_float(left_ctrl, &"trigger") > XRInputUtil.DOME_FIST_TRIGGER or _ctrl_pressed(left_ctrl, &"trigger_click")
 		if def_grip_l and not prev_grip_l:
 			buffer_grip_timer_l = 0.12
 		if def_trig_l and not prev_trig_l:
@@ -4216,8 +4149,8 @@ func _update_defender_input_buffers(delta: float) -> void:
 		prev_trig_l = def_trig_l
 
 	if right_ctrl:
-		def_grip_r = _ctrl_float(right_ctrl, &"grip") > 0.50 or _ctrl_pressed(right_ctrl, &"grip_click")
-		def_trig_r = _ctrl_float(right_ctrl, &"trigger") > 0.50 or _ctrl_pressed(right_ctrl, &"trigger_click")
+		def_grip_r = _ctrl_float(right_ctrl, &"grip") > XRInputUtil.DOME_FIST_GRIP or _ctrl_pressed(right_ctrl, &"grip_click")
+		def_trig_r = _ctrl_float(right_ctrl, &"trigger") > XRInputUtil.DOME_FIST_TRIGGER or _ctrl_pressed(right_ctrl, &"trigger_click")
 		if def_grip_r and not prev_grip_r:
 			buffer_grip_timer_r = 0.12
 		if def_trig_r and not prev_trig_r:
@@ -4745,164 +4678,41 @@ func _build_cine_anime_flanks() -> void:
 		_flank_stamp_label.position = Vector3(0.0, -0.055, 0.003)
 		_flank_stamp_root.add_child(_flank_stamp_label)
 
-
-func _refresh_flank_pips(total_hits: int, is_attack_countdown: bool = false, remaining_hits: int = -1) -> void:
-	if not _flank_pips_root or not is_instance_valid(_flank_pips_root):
-		return
-	var tex_g: Texture2D = _get_ui_tex("alert_base_g.png")
-	var tex_r: Texture2D = _get_ui_tex("alert_base_r.png")
-	var tex_y: Texture2D = _get_ui_tex("alert_base_y.png")
-	var tex_b: Texture2D = _get_ui_tex("alert_base_b.png")
-	if is_attack_countdown:
-		var n_atk: int = clampi(total_hits, 1, 6)
-		var rem_clamped: int = clampi(remaining_hits, 0, n_atk)
-		var key_a: String = "ATK|%d|%d" % [n_atk, rem_clamped]
-		if key_a == _last_flank_pips_key:
-			return
-		_last_flank_pips_key = key_a
-		for i in range(_pip_slot_labels.size()):
-			var lbl_a: Label3D = _pip_slot_labels[i]
-			var mat_a: StandardMaterial3D = _pip_slot_mats[i]
-			var show_a: bool = i < n_atk
-			lbl_a.visible = show_a
-			if not show_a:
-				mat_a.albedo_color = Color(1.0, 1.0, 1.0, 0.0)
-				continue
-			if i < rem_clamped:
-				if tex_y: mat_a.albedo_texture = tex_y
-				mat_a.albedo_color = Color(1.0, 0.94, 0.45, 0.95)
-				lbl_a.text = "●"
-				lbl_a.modulate = Color(1.0, 0.92, 0.25)
-			else:
-				if tex_b: mat_a.albedo_texture = tex_b
-				mat_a.albedo_color = Color(1.0, 1.0, 1.0, 0.22)
-				lbl_a.text = "·"
-				lbl_a.modulate = Color(0.65, 0.72, 0.80, 0.45)
-		return
-
-	var n: int = clampi(maxi(total_hits, pip_results.size()), 1, 6)
-	var key: String = str(n) + "|" + ",".join(pip_results)
-	if key == _last_flank_pips_key:
-		return
-	_last_flank_pips_key = key
-
-	for i in range(_pip_slot_labels.size()):
-		var lbl: Label3D = _pip_slot_labels[i]
-		var mat: StandardMaterial3D = _pip_slot_mats[i]
-		var show_i: bool = i < n
-		lbl.visible = show_i
-		if not show_i:
-			mat.albedo_color = Color(1.0, 1.0, 1.0, 0.0)
-			continue
-		if i < pip_results.size():
-			match pip_results[i]:
-				"blocked":
-					if tex_g: mat.albedo_texture = tex_g
-					mat.albedo_color = Color(1.0, 1.0, 1.0, 0.92)
-					lbl.text = "🛡"
-					lbl.modulate = Color(0.35, 1.0, 0.65)
-				"hit":
-					if tex_r: mat.albedo_texture = tex_r
-					mat.albedo_color = Color(1.0, 1.0, 1.0, 0.92)
-					lbl.text = "💥"
-					lbl.modulate = Color(1.0, 0.40, 0.25)
-				"clash":
-					if tex_y: mat.albedo_texture = tex_y
-					mat.albedo_color = Color(1.0, 1.0, 1.0, 0.92)
-					lbl.text = "⚡"
-					lbl.modulate = Color(1.0, 0.90, 0.28)
-				_:
-					if tex_b: mat.albedo_texture = tex_b
-					mat.albedo_color = Color(1.0, 1.0, 1.0, 0.65)
-					lbl.text = "·"
-					lbl.modulate = Color.WHITE
-		else:
-			if tex_b: mat.albedo_texture = tex_b
-			mat.albedo_color = Color(1.0, 1.0, 1.0, 0.35)
-			lbl.text = "○"
-			lbl.modulate = Color(0.70, 0.88, 1.0, 0.78)
+	# Side columns retired: countdown is on zone circles; keep roots for HUD wiring tests.
+	if _flank_pips_root and is_instance_valid(_flank_pips_root):
+		_flank_pips_root.visible = false
+	if _flank_stamp_root and is_instance_valid(_flank_stamp_root):
+		_flank_stamp_root.visible = false
 
 
-func _refresh_flank_stamp(mode: String, note: Dictionary, step_num: int, total_hits: int, custom_lbl: String = "") -> void:
-	if not _flank_stamp_root or not is_instance_valid(_flank_stamp_root):
-		return
-	var icon_fn: String = "icon_fist.png"
-	var stamp_txt: String = custom_lbl
-	var stamp_col: Color = Color(1.0, 0.85, 0.35)
-	var ret_col: Color = Color(1.0, 0.85, 0.35, 0.95)
-	if mode == "ATTACK":
-		icon_fn = "icon_fist.png"
-		if stamp_txt.is_empty():
-			stamp_txt = "⚔️ RESTAN %d" % step_num
-		ret_col = Color(1.0, 0.62, 0.20, 0.95)
-		stamp_col = Color(1.0, 0.86, 0.38)
-	elif mode == "DEFEND":
-		var is_hm: bool = bool(note.get("is_hammer", false))
-		var is_v3: bool = bool(note.get("is_charged_v3", false))
-		var is_chg: bool = bool(note.get("is_charged", false))
-		if is_hm:
-			icon_fn = "icon_burst.png"
-			stamp_txt = "🔨 · 🕹️"
-			ret_col = Color(0.95, 0.28, 1.0, 0.98)
-			stamp_col = Color(1.0, 0.85, 1.0)
-		elif is_v3:
-			icon_fn = "icon_burst.png"
-			stamp_txt = "🔥 V3 · 🕹️/G+T"
-			ret_col = Color(1.0, 0.28, 0.14, 0.98)
-			stamp_col = Color(1.0, 0.75, 0.30)
-		elif is_chg:
-			icon_fn = "icon_burst.png"
-			stamp_txt = "⚡ · 🕹️/G+T/X"
-			ret_col = Color(1.0, 0.60, 0.15, 0.95)
-			stamp_col = Color(1.0, 0.88, 0.35)
-		else:
-			icon_fn = "icon_fist.png"
-			stamp_txt = "👊 %d/%d · ✋/X" % [step_num, total_hits]
-			ret_col = Color(0.25, 0.92, 1.0, 0.95)
-			stamp_col = Color(0.55, 0.96, 1.0)
-	elif mode == "AI_DEFEND":
-		icon_fn = "icon_fist.png"
-		stamp_txt = "⚔️ %d/%d" % [step_num, total_hits]
-		ret_col = Color(1.0, 0.58, 0.20, 0.95)
-		stamp_col = Color(1.0, 0.80, 0.35)
-	elif mode == "SIM":
-		icon_fn = "icon_burst.png"
-		stamp_txt = "💥 %d/4 · ⚡" % step_num
-		ret_col = Color(1.0, 0.88, 0.22, 0.98)
-		stamp_col = Color(1.0, 0.94, 0.35)
+func _refresh_flank_pips(_total_hits: int, _is_attack_countdown: bool = false, _remaining_hits: int = -1) -> void:
+	if _flank_pips_root and is_instance_valid(_flank_pips_root):
+		_flank_pips_root.visible = false
 
-	var stamp_key: String = "%s|%s|%s" % [mode, icon_fn, stamp_txt]
-	if stamp_key == _last_flank_stamp_key:
-		return
-	_last_flank_stamp_key = stamp_key
-	var i_tex: Texture2D = _get_ui_tex(icon_fn)
-	if _flank_icon_mat and i_tex:
-		_flank_icon_mat.albedo_texture = i_tex
-	if _flank_reticle_mat:
-		_flank_reticle_mat.albedo_color = ret_col
-	if _flank_stamp_label:
-		_flank_stamp_label.text = stamp_txt
-		_flank_stamp_label.modulate = stamp_col
+
+func _refresh_flank_stamp(_mode: String, _note: Dictionary, _step_num: int, _total_hits: int, _custom_lbl: String = "") -> void:
+	if _flank_stamp_root and is_instance_valid(_flank_stamp_root):
+		_flank_stamp_root.visible = false
 
 
 func _refresh_phase_timer(rem: float, total: float) -> void:
 	if not _phase_timer_fill or not is_instance_valid(_phase_timer_fill):
 		return
 	var frac: float = clampf(rem / maxf(total, 0.05), 0.02, 1.0)
-	_phase_timer_fill.scale = Vector3(frac * 0.38, 1.0, 1.0)
+	_phase_timer_fill.scale = Vector3(frac * 0.22, 1.0, 1.0)
 
 
 func _build_melee_ki_bar() -> void:
 	if _ki_bar_root and is_instance_valid(_ki_bar_root):
 		return
-	# Cine Anime Minimalista: barra Ki frente-a-frente fija al visor (visible a simple vista en Quest 3)
+	# Cine Anime Minimalista: solo KI del jugador (rival oculto; lectura vía escaneo Saiyan)
 	var use_visor: bool = melee_visor_anchor != null and is_instance_valid(melee_visor_anchor)
 	var hud_parent: Node3D = melee_visor_anchor if use_visor else (melee_boxes_anchor if (melee_boxes_anchor and is_instance_valid(melee_boxes_anchor)) else self)
 	if not hud_parent or not is_instance_valid(hud_parent):
 		return
 
 	_ki_bar_root = Node3D.new()
-	_ki_bar_root.name = "MeleeDoubleKiBar"
+	_ki_bar_root.name = "MeleePlayerKiBar"
 	if use_visor:
 		_ki_bar_root.position = Vector3(0.0, -0.32, -1.06)
 		_ki_bar_root.rotation_degrees = Vector3(-10.0, 0.0, 0.0)
@@ -4914,7 +4724,7 @@ func _build_melee_ki_bar() -> void:
 
 	var bg := MeshInstance3D.new()
 	var bg_q := QuadMesh.new()
-	bg_q.size = Vector2(0.62, 0.090)
+	bg_q.size = Vector2(0.40, 0.090)
 	bg.mesh = bg_q
 	var bg_mat := StandardMaterial3D.new()
 	bg_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
@@ -4925,13 +4735,13 @@ func _build_melee_ki_bar() -> void:
 	bg.material_override = bg_mat
 	_ki_bar_root.add_child(bg)
 
-	# Retratos hexagonales oficiales (Jugador Izq, Rival Der)
+	# Retrato hexagonal del jugador (centrado a la izquierda de la barra)
 	var hex_q := QuadMesh.new()
 	hex_q.size = Vector2(0.092, 0.092)
 	var p_hex := MeshInstance3D.new()
 	p_hex.name = "PlayerHexPortrait"
 	p_hex.mesh = hex_q
-	p_hex.position = Vector3(-0.262, 0.002, 0.003)
+	p_hex.position = Vector3(-0.145, 0.002, 0.003)
 	_player_hex_mat = StandardMaterial3D.new()
 	_player_hex_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_player_hex_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
@@ -4940,10 +4750,12 @@ func _build_melee_ki_bar() -> void:
 	p_hex.material_override = _player_hex_mat
 	_ki_bar_root.add_child(p_hex)
 
+	# Rival oculto: nodos conservados ocultos para no romper wiring legacy
 	var e_hex := MeshInstance3D.new()
 	e_hex.name = "EnemyHexPortrait"
 	e_hex.mesh = hex_q
-	e_hex.position = Vector3(0.262, 0.002, 0.003)
+	e_hex.position = Vector3(0.145, 0.002, 0.003)
+	e_hex.visible = false
 	_enemy_hex_mat = StandardMaterial3D.new()
 	_enemy_hex_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_enemy_hex_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
@@ -4952,24 +4764,22 @@ func _build_melee_ki_bar() -> void:
 	e_hex.material_override = _enemy_hex_mat
 	_ki_bar_root.add_child(e_hex)
 
-	# Fondos indicator_base oficiales detrás de ambas barras
 	var ind_tex: Texture2D = _get_ui_tex("indicator_base.png")
-	for side_x in [-0.105, 0.105]:
-		var trk := MeshInstance3D.new()
-		var tq := QuadMesh.new()
-		tq.size = Vector2(0.185, 0.024)
-		trk.mesh = tq
-		trk.position = Vector3(side_x, 0.008, 0.001)
-		var tmat := StandardMaterial3D.new()
-		tmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		tmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		tmat.no_depth_test = true
-		tmat.render_priority = 122
-		if ind_tex:
-			tmat.albedo_texture = ind_tex
-		tmat.albedo_color = Color(0.22, 0.30, 0.42, 0.85) if side_x < 0.0 else Color(0.35, 0.18, 0.18, 0.85)
-		trk.material_override = tmat
-		_ki_bar_root.add_child(trk)
+	var trk := MeshInstance3D.new()
+	var tq := QuadMesh.new()
+	tq.size = Vector2(0.22, 0.024)
+	trk.mesh = tq
+	trk.position = Vector3(0.035, 0.008, 0.001)
+	var tmat := StandardMaterial3D.new()
+	tmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	tmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	tmat.no_depth_test = true
+	tmat.render_priority = 122
+	if ind_tex:
+		tmat.albedo_texture = ind_tex
+	tmat.albedo_color = Color(0.22, 0.30, 0.42, 0.85)
+	trk.material_override = tmat
+	_ki_bar_root.add_child(trk)
 
 	_player_ki_fill = MeshInstance3D.new()
 	var p_q := QuadMesh.new()
@@ -4987,6 +4797,7 @@ func _build_melee_ki_bar() -> void:
 	var e_q := QuadMesh.new()
 	e_q.size = Vector2(1.0, 0.014)
 	_enemy_ki_fill.mesh = e_q
+	_enemy_ki_fill.visible = false
 	_enemy_ki_mat = StandardMaterial3D.new()
 	_enemy_ki_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_enemy_ki_mat.no_depth_test = true
@@ -4999,14 +4810,14 @@ func _build_melee_ki_bar() -> void:
 	var pt_q := QuadMesh.new()
 	pt_q.size = Vector2(1.0, 0.007)
 	_phase_timer_fill.mesh = pt_q
-	_phase_timer_fill.position = Vector3(0.0, -0.022, 0.002)
+	_phase_timer_fill.position = Vector3(0.035, -0.022, 0.002)
 	var pt_mat := StandardMaterial3D.new()
 	pt_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	pt_mat.no_depth_test = true
 	pt_mat.render_priority = 124
 	pt_mat.albedo_color = Color(1.0, 0.90, 0.24)
 	_phase_timer_fill.material_override = pt_mat
-	_phase_timer_fill.scale = Vector3(0.38, 1.0, 1.0)
+	_phase_timer_fill.scale = Vector3(0.22, 1.0, 1.0)
 	_ki_bar_root.add_child(_phase_timer_fill)
 
 	_ki_bar_label = Label3D.new()
@@ -5017,7 +4828,7 @@ func _build_melee_ki_bar() -> void:
 	_ki_bar_label.outline_modulate = Color(0.0, 0.0, 0.0, 0.95)
 	_ki_bar_label.no_depth_test = true
 	_ki_bar_label.render_priority = 125
-	_ki_bar_label.position = Vector3(0.0, 0.028, 0.003)
+	_ki_bar_label.position = Vector3(0.035, 0.028, 0.003)
 	_ki_bar_root.add_child(_ki_bar_label)
 
 	_ki_delta_label = Label3D.new()
@@ -5032,87 +4843,84 @@ func _build_melee_ki_bar() -> void:
 	_ki_delta_label.visible = false
 	_ki_bar_root.add_child(_ki_delta_label)
 
+	# HUD de melee oculto por inmersión: KI/BP viven en el micro-HUD fijo de pantalla + escaneo X
+	_ki_bar_root.visible = false
 	_refresh_melee_ki_bar()
 
 
 func _refresh_hex_portraits(p_node: Node3D, e_node: Node3D) -> void:
-	for entry in [[p_node, _player_hex_mat, true], [e_node, _enemy_hex_mat, false]]:
-		var f_n: Node3D = entry[0] as Node3D
-		var mat_h: StandardMaterial3D = entry[1] as StandardMaterial3D
-		var is_p_slot: bool = bool(entry[2])
-		if not f_n or not is_instance_valid(f_n) or not mat_h:
-			continue
-		var cdata: Variant = f_n.get("character_data")
-		var c_name: String = String(cdata.character_name) if (cdata and "character_name" in cdata) else ("Goku" if is_p_slot else "Vegeta")
-		var tr_res: Variant = f_n.get("current_transformation")
+	# Solo actualiza el hex del jugador; el rival permanece oculto en melee.
+	if p_node and is_instance_valid(p_node) and _player_hex_mat:
+		var cdata: Variant = p_node.get("character_data")
+		var c_name: String = String(cdata.character_name) if (cdata and "character_name" in cdata) else "Goku"
+		var tr_res: Variant = p_node.get("current_transformation")
 		var f_name: String = String(tr_res.form_name) if (tr_res and "form_name" in tr_res) else ""
 		var h_path: String = resolve_hex_portrait_path(c_name, f_name)
-		var prev_p: String = _last_p_hex_path if is_p_slot else _last_e_hex_path
-		if h_path != prev_p:
-			if is_p_slot:
-				_last_p_hex_path = h_path
-			else:
-				_last_e_hex_path = h_path
+		if h_path != _last_p_hex_path:
+			_last_p_hex_path = h_path
 			var tex_h: Texture2D = _get_ui_tex(h_path)
 			if tex_h:
-				mat_h.albedo_texture = tex_h
+				_player_hex_mat.albedo_texture = tex_h
+	# Mantener mat enemigo sin textura forzada visible (oculto)
+	if e_node:
+		pass
 
 
 func _refresh_melee_ki_bar() -> void:
 	if not _ki_bar_root or not is_instance_valid(_ki_bar_root):
 		return
+	# Mantener siempre oculto (stubs existen solo para wiring/tests)
+	if _ki_bar_root.visible:
+		_ki_bar_root.visible = false
 	var pair: Array[Node3D] = _get_player_and_ai()
 	var p_node: Node3D = pair[0] if pair[0] else attacker
 	var e_node: Node3D = pair[1] if pair[1] else defender
 	_refresh_hex_portraits(p_node, e_node)
 
 	var p_ki: float = float(p_node.get("current_ki")) if (p_node and is_instance_valid(p_node) and p_node.get("current_ki") != null) else 0.0
-	var e_ki: float = float(e_node.get("current_ki")) if (e_node and is_instance_valid(e_node) and e_node.get("current_ki") != null) else 0.0
 	var p_max: float = 100.0
-	var e_max: float = 100.0
 	if p_node and is_instance_valid(p_node) and p_node.has_method("get_max_ki"):
 		p_max = maxf(float(p_node.get_max_ki()), 1.0)
 	else:
 		var p_cd: Resource = p_node.get("character_data") if (p_node and is_instance_valid(p_node)) else null
 		if p_cd and "base_ki" in p_cd:
 			p_max = maxf(float(p_cd.base_ki), 1.0)
-	if e_node and is_instance_valid(e_node) and e_node.has_method("get_max_ki"):
-		e_max = maxf(float(e_node.get_max_ki()), 1.0)
-	else:
-		var e_cd: Resource = e_node.get("character_data") if (e_node and is_instance_valid(e_node)) else null
-		if e_cd and "base_ki" in e_cd:
-			e_max = maxf(float(e_cd.base_ki), 1.0)
 
 	var p_int: int = int(roundf(p_ki))
-	var e_int: int = int(roundf(e_ki))
-	if p_int == _last_shown_p_ki and e_int == _last_shown_e_ki:
+	var reserved_check: int = int(roundf(_declared_ki_reserved)) if (phase == DomePhase.ATTACK_RECORDING and _declared_ki_reserved > 0.0) else 0
+	if p_int == _last_shown_p_ki and reserved_check == _last_reserved_ki_shown:
 		return
 	_last_shown_p_ki = p_int
-	_last_shown_e_ki = e_int
+	_last_shown_e_ki = -1
+	_last_reserved_ki_shown = reserved_check
 
 	var p_frac: float = clampf(p_ki / p_max, 0.0, 1.0)
-	var e_frac: float = clampf(e_ki / e_max, 0.0, 1.0)
-	var bar_half_w: float = 0.165
+	var bar_w: float = 0.20
 
 	if _player_ki_fill and is_instance_valid(_player_ki_fill):
-		var pw: float = maxf(p_frac * bar_half_w, 0.004)
+		var pw: float = maxf(p_frac * bar_w, 0.004)
 		_player_ki_fill.scale = Vector3(pw, 1.0, 1.0)
-		_player_ki_fill.position = Vector3(-0.022 - pw * 0.5, 0.008, 0.003)
+		_player_ki_fill.position = Vector3(-0.055 + pw * 0.5, 0.008, 0.003)
 	if _enemy_ki_fill and is_instance_valid(_enemy_ki_fill):
-		var ew: float = maxf(e_frac * bar_half_w, 0.004)
-		_enemy_ki_fill.scale = Vector3(ew, 1.0, 1.0)
-		_enemy_ki_fill.position = Vector3(0.022 + ew * 0.5, 0.008, 0.003)
+		_enemy_ki_fill.visible = false
 
 	var critical: bool = p_ki < 22.0
 	if _player_ki_mat:
 		_player_ki_mat.albedo_color = Color(1.0, 0.22, 0.18) if critical else Color(0.18, 0.88, 1.0)
+	var reserved_i: int = int(roundf(_declared_ki_reserved)) if (phase == DomePhase.ATTACK_RECORDING and _declared_ki_reserved > 0.0) else 0
 	if _ki_bar_label and is_instance_valid(_ki_bar_label):
 		if critical:
 			_ki_bar_label.modulate = Color(1.0, 0.30, 0.25)
-			_ki_bar_label.text = "⚠️ %d   |   %d" % [p_int, e_int]
+			if reserved_i > 0:
+				_ki_bar_label.text = "⚠️ KI %d (-%d)" % [p_int, reserved_i]
+			else:
+				_ki_bar_label.text = "⚠️ KI %d" % p_int
 		else:
 			_ki_bar_label.modulate = Color(0.92, 0.98, 1.0)
-			_ki_bar_label.text = "%d   |   %d" % [p_int, e_int]
+			if reserved_i > 0:
+				_ki_bar_label.text = "KI %d (-%d)" % [p_int, reserved_i]
+			else:
+				_ki_bar_label.text = "KI %d" % p_int
 
 
 func _show_ki_delta_popup(fighter: Node3D, delta_ki: float) -> void:
@@ -5629,6 +5437,91 @@ func _register_hit(zone: Dictionary, ctrl_node: XRController3D, hand_name: Strin
 		_begin_phase_transition("start_defense", 0.50, msg_tag, Color(1.0, 0.75, 0.2))
 
 
+## Contexto PC: qué rol tiene el jugador en la cúpula activa.
+func get_desktop_melee_context() -> Dictionary:
+	var atk_p: bool = attacker != null and is_instance_valid(attacker) and bool(attacker.get("is_player"))
+	var def_p: bool = defender != null and is_instance_valid(defender) and bool(defender.get("is_player"))
+	return {
+		"active": true,
+		"phase": int(phase),
+		"is_attack": phase == DomePhase.ATTACK_RECORDING and atk_p,
+		"is_defense": phase == DomePhase.DEFENSE_RHYTHM and def_p,
+		"zone_count": ZONE_DEFINITIONS.size()
+	}
+
+
+## Desktop PC: registra golpe en zona sin tracking VR (jab / charged / hammer).
+func inject_desktop_zone_strike(zone_id: int, tier: StringName) -> bool:
+	if phase != DomePhase.ATTACK_RECORDING:
+		return false
+	if not attacker or not is_instance_valid(attacker) or not bool(attacker.get("is_player")):
+		return false
+	if attack_intro_pause_timer > 0.0 or attack_step_cooldown > 0.0:
+		return false
+	if current_attack_step >= max_allowed_hits:
+		return false
+	if transition_timer > 0.0:
+		return false
+
+	if tier == &"hammer":
+		return _inject_desktop_hammer()
+
+	var z_id: int = clampi(zone_id, 0, maxi(target_zones.size() - 1, 0))
+	if target_zones.is_empty() or z_id >= target_zones.size():
+		return false
+	var zone: Dictionary = target_zones[z_id]
+	if float(zone.get("cooldown", 0.0)) > 0.0:
+		return false
+
+	var hand_idx: int = 0 if (z_id == 2 or z_id == 4) else 1
+	var ctrl: XRController3D = _get_controller("LeftHand" if hand_idx == 0 else "RightHand")
+	if not ctrl:
+		return false
+
+	# Carga sintética: charged >= 0.50s (no V3 automático; eso sigue siendo hold VR largo)
+	fist_charge_times[hand_idx] = 0.55 if tier == &"charged" else 0.0
+	fist_locked_haptic[hand_idx] = tier == &"charged"
+	is_fist_closed[hand_idx] = true
+	hand_must_retract[hand_idx] = false
+
+	var punch_fwd: Vector3 = -global_transform.basis.z if is_inside_tree() else Vector3.FORWARD
+	var syn_vel: Vector3 = punch_fwd * (3.4 if tier == &"charged" else 2.6) + Vector3.UP * 0.15
+	var stroke: float = 0.34 if tier == &"charged" else 0.28
+	_register_hit(zone, ctrl, "LeftHand" if hand_idx == 0 else "RightHand", hand_idx, syn_vel, syn_vel.length(), stroke)
+	CombatActionBus.emit_action(CombatActionBus.PUNCH, {"zone_id": z_id, "tier": String(tier), "desktop": true})
+	return true
+
+
+func _inject_desktop_hammer() -> bool:
+	if current_attack_step >= max_allowed_hits or target_zones.size() <= 1:
+		return false
+	var left_ctrl: XRController3D = _get_controller("LeftHand")
+	var right_ctrl: XRController3D = _get_controller("RightHand")
+	if not left_ctrl or not right_ctrl:
+		return false
+
+	var cfg_hm: KiEconomyConfig = KiEconomyConfig.get_default()
+	var hm_cost: float = float(cfg_hm.melee_hammer_cost) if cfg_hm.get("melee_hammer_cost") != null else 15.0
+	var atk_ki_before: float = float(attacker.get("current_ki")) if (attacker and attacker.get("current_ki") != null) else 0.0
+	var avail_hm_ki: float = maxf(atk_ki_before - _declared_ki_reserved, 0.0)
+	if avail_hm_ki < hm_cost:
+		_spawn_impact_popup(target_zones[1]["node"].global_position, "⚠️ ¡KI INSUFICIENTE (-%d Ki)!" % int(hm_cost), Color(1.0, 0.35, 0.25))
+		return false
+
+	var plex_pos: Vector3 = target_zones[1]["node"].global_position
+	left_ctrl.global_position = plex_pos + Vector3(-0.06, 0.10, 0.04)
+	right_ctrl.global_position = plex_pos + Vector3(0.06, 0.10, 0.04)
+	hammer_primed = true
+	hammer_charge_time = HAMMER_CHARGE_REQ
+	is_fist_closed = [true, true]
+	left_velocity = Vector3.DOWN * 2.4
+	right_velocity = Vector3.DOWN * 2.4
+	var ok: bool = _check_hammer_finisher()
+	if ok:
+		CombatActionBus.emit_action(CombatActionBus.HAMMER, {"desktop": true})
+	return ok
+
+
 func _check_hammer_finisher() -> bool:
 	if not hammer_primed and hammer_charge_time < HAMMER_CHARGE_REQ:
 		return false
@@ -5807,7 +5700,7 @@ func _update_fist_states(delta: float, is_charging_hammer: bool) -> void:
 
 		var trig_val: float = _ctrl_float(c, &"trigger")
 		var grip_val: float = _ctrl_float(c, &"grip")
-		var strictly_closed: bool = (trig_val > 0.50 and grip_val > 0.50) or (_ctrl_pressed(c, &"trigger_click") and _ctrl_pressed(c, &"grip_click"))
+		var strictly_closed: bool = (trig_val > XRInputUtil.DOME_FIST_TRIGGER and grip_val > XRInputUtil.DOME_FIST_GRIP) or (_ctrl_pressed(c, &"trigger_click") and _ctrl_pressed(c, &"grip_click"))
 
 		if strictly_closed:
 			fist_buffer_timers[i] = 0.09
@@ -5901,8 +5794,8 @@ func _process_hammer_charge(delta: float) -> bool:
 	var avg_pos: Vector3 = (left_ctrl.global_position + right_ctrl.global_position) * 0.5
 	var rel_y: float = avg_pos.y - cam_pos.y
 
-	var l_closed: bool = (_ctrl_float(left_ctrl, &"trigger") > 0.50 and _ctrl_float(left_ctrl, &"grip") > 0.50) or (_ctrl_pressed(left_ctrl, &"trigger_click") and _ctrl_pressed(left_ctrl, &"grip_click"))
-	var r_closed: bool = (_ctrl_float(right_ctrl, &"trigger") > 0.50 and _ctrl_float(right_ctrl, &"grip") > 0.50) or (_ctrl_pressed(right_ctrl, &"trigger_click") and _ctrl_pressed(right_ctrl, &"grip_click"))
+	var l_closed: bool = (_ctrl_float(left_ctrl, &"trigger") > XRInputUtil.DOME_FIST_TRIGGER and _ctrl_float(left_ctrl, &"grip") > XRInputUtil.DOME_FIST_GRIP) or (_ctrl_pressed(left_ctrl, &"trigger_click") and _ctrl_pressed(left_ctrl, &"grip_click"))
+	var r_closed: bool = (_ctrl_float(right_ctrl, &"trigger") > XRInputUtil.DOME_FIST_TRIGGER and _ctrl_float(right_ctrl, &"grip") > XRInputUtil.DOME_FIST_GRIP) or (_ctrl_pressed(right_ctrl, &"trigger_click") and _ctrl_pressed(right_ctrl, &"grip_click"))
 	var is_hammer_pose: bool = (hands_dist <= 0.30) and (rel_y >= 0.05) and l_closed and r_closed
 
 	if is_hammer_pose:
@@ -5937,9 +5830,39 @@ func _spawn_declaration_mark(pos: Vector3, col: Color) -> void:
 		ZenkaiVFXManager.spawn_zenkai_impact_flash(get_tree(), pos, col, 0.42)
 
 
-func _spawn_hit_spark(pos: Vector3) -> void:
+func _spawn_hit_spark(pos: Vector3, note: Variant = null) -> void:
+	if note is Dictionary:
+		_spawn_hit_spark_tiered(pos, note)
+		return
+	if note is String:
+		_spawn_hit_spark_tiered(pos, {"tier": String(note)})
+		return
 	if is_inside_tree() and get_tree():
 		ZenkaiVFXManager.spawn_zenkai_impact_flash(get_tree(), pos, Color(1.0, 0.84, 0.30, 1.0), 0.72)
+
+
+## light/nv1 0.55 · charged/v2 0.72+smoke · v3 0.85+smoke · hammer explosion tier 1 + flash 1.0
+func _spawn_hit_spark_tiered(pos: Vector3, note: Dictionary) -> void:
+	if not is_inside_tree() or not get_tree():
+		return
+	var tree: SceneTree = get_tree()
+	var tier_u: String = String(note.get("tier", "")).to_upper()
+	var is_hammer: bool = bool(note.get("is_hammer", false)) or tier_u == "HAMMER"
+	var is_v3: bool = bool(note.get("is_charged_v3", false)) or tier_u == "V3"
+	var is_charged: bool = bool(note.get("is_charged", false)) or tier_u == "CARGADO" or tier_u == "V2" or tier_u == "CHARGED"
+	if is_hammer:
+		ZenkaiVFXManager.spawn_zenkai_explosion(tree, pos, 1, Color(1.0, 0.62, 0.18, 0.95), false)
+		ZenkaiVFXManager.spawn_zenkai_impact_flash(tree, pos, Color(1.0, 0.92, 0.45, 1.0), 1.0)
+		return
+	if is_v3:
+		ZenkaiVFXManager.spawn_zenkai_impact_flash(tree, pos, Color(1.0, 0.78, 0.22, 1.0), 0.85)
+		KiSmokeFX.spawn_smoke(tree, pos, 0.70)
+		return
+	if is_charged:
+		ZenkaiVFXManager.spawn_zenkai_impact_flash(tree, pos, Color(1.0, 0.84, 0.30, 1.0), 0.72)
+		KiSmokeFX.spawn_smoke(tree, pos, 0.42)
+		return
+	ZenkaiVFXManager.spawn_zenkai_impact_flash(tree, pos, Color(1.0, 0.90, 0.55, 1.0), 0.55)
 
 
 func _spawn_block_spark(pos: Vector3, col: Color) -> void:
@@ -5959,8 +5882,9 @@ func _reset_dome_hitstop_timescale() -> void:
 	var keep_followup_timescale: bool = false
 	for fighter_ref in [attacker, defender, last_finisher_attacker, last_finisher_victim]:
 		if fighter_ref and is_instance_valid(fighter_ref):
+			# Solo confiar en un controller vivo en el árbol (el bool is_in_followup_bullet_time puede quedar stale).
 			var fu_ref: Variant = fighter_ref.get("active_followup_controller")
-			if bool(fighter_ref.get("is_in_followup_bullet_time")) or (fu_ref != null and is_instance_valid(fu_ref)):
+			if fu_ref != null and is_instance_valid(fu_ref) and (fu_ref as Node).is_inside_tree():
 				keep_followup_timescale = true
 				break
 	if Engine.time_scale < 1.0 and not keep_followup_timescale:
@@ -5995,6 +5919,3 @@ func _exit_tree() -> void:
 	if melee_boxes_anchor and is_instance_valid(melee_boxes_anchor):
 		melee_boxes_anchor.queue_free()
 		melee_boxes_anchor = null
-	if action_card_anchor and is_instance_valid(action_card_anchor):
-		action_card_anchor.queue_free()
-		action_card_anchor = null

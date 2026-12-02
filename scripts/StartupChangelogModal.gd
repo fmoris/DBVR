@@ -3,17 +3,23 @@ class_name StartupChangelogModal
 
 ## Ventana modal diegética 3D al inicio del juego con los últimos cambios aplicados.
 ## Pausa el árbol de escena hasta que el jugador la cierra con Trigger / A / B, iniciando el combate.
+## BUILD_ID debe cambiarse en cada APK para verificar que los lentes corren la compilación nueva.
+
+const BUILD_ID: String = "HUD-FOV-2026-12-01c"
+const BUILD_BRANCH: String = "fix/vr-hud-camera-overlay"
 
 var viewport: SubViewport = null
 var panel_mesh: MeshInstance3D = null
 
 var _left_ctrl: XRController3D = null
 var _right_ctrl: XRController3D = null
+var _desktop_sim: Node = null
 var _camera: Camera3D = null
 
-var _input_grace_timer: float = 0.55
+var _input_grace_timer: float = 0.35
 var _prev_pressed: bool = true
 var _is_closing: bool = false
+var _desktop_mode: bool = false
 
 
 static func spawn_if_needed(tree: SceneTree, cam: Camera3D, l_ctrl: XRController3D, r_ctrl: XRController3D) -> Node3D:
@@ -39,6 +45,8 @@ func setup(cam: Camera3D, l_ctrl: XRController3D, r_ctrl: XRController3D) -> voi
 	_camera = cam
 	_left_ctrl = l_ctrl
 	_right_ctrl = r_ctrl
+	_desktop_mode = not OS.has_feature("android")
+	_refresh_desktop_sim()
 	if not _camera and get_viewport():
 		_camera = get_viewport().get_camera_3d()
 
@@ -46,11 +54,24 @@ func setup(cam: Camera3D, l_ctrl: XRController3D, r_ctrl: XRController3D) -> voi
 	_position_in_front_of_camera()
 	if get_tree():
 		get_tree().paused = true
+	set_process_input(true)
+	set_process_unhandled_input(true)
+
+
+func _refresh_desktop_sim() -> void:
+	if _desktop_sim and is_instance_valid(_desktop_sim):
+		return
+	if _left_ctrl and is_instance_valid(_left_ctrl):
+		var origin: Node = _left_ctrl.get_parent()
+		if origin:
+			_desktop_sim = origin.get_node_or_null("DesktopXRSimulator")
+	if (not _desktop_sim) and get_tree() and get_tree().current_scene:
+		_desktop_sim = get_tree().current_scene.find_child("DesktopXRSimulator", true, false)
 
 
 func _build_ui() -> void:
 	viewport = SubViewport.new()
-	viewport.size = Vector2i(960, 660)
+	viewport.size = Vector2i(960, 720)
 	viewport.transparent_bg = true
 	viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
 	add_child(viewport)
@@ -75,14 +96,14 @@ func _build_ui() -> void:
 
 	var vbox := VBoxContainer.new()
 	vbox.set_anchors_preset(Control.PRESET_FULL_RECT)
-	vbox.add_theme_constant_override("separation", 14)
+	vbox.add_theme_constant_override("separation", 12)
 	bg.add_child(vbox)
 
 	var title := Label.new()
-	title.text = "⚡ DBZVR · ÚLTIMOS CAMBIOS APLICADOS ⚡"
+	title.text = "DBZVR · CHANGELOG DE BUILD"
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	var t_set := LabelSettings.new()
-	t_set.font_size = 32
+	t_set.font_size = 30
 	t_set.font_color = Color(1.0, 0.86, 0.2)
 	t_set.outline_size = 4
 	t_set.outline_color = Color(0.0, 0.0, 0.0, 0.9)
@@ -90,27 +111,38 @@ func _build_ui() -> void:
 	vbox.add_child(title)
 
 	var subtitle := Label.new()
-	subtitle.text = "Rama: feature/chain-sequences-and-beam-clash · Fase 1 (Secuencias Ki & Beam Clash)"
+	subtitle.text = "BUILD %s  ·  %s" % [BUILD_ID, BUILD_BRANCH]
 	subtitle.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	var s_set := LabelSettings.new()
-	s_set.font_size = 18
+	s_set.font_size = 17
 	s_set.font_color = Color(0.25, 0.92, 1.0)
 	subtitle.label_settings = s_set
 	vbox.add_child(subtitle)
 
+	var hint := Label.new()
+	hint.text = "Si NO ves este ID en Quest, no es la última APK."
+	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	var h_set := LabelSettings.new()
+	h_set.font_size = 16
+	h_set.font_color = Color(1.0, 0.45, 0.35)
+	hint.label_settings = h_set
+	vbox.add_child(hint)
+
 	var body := RichTextLabel.new()
 	body.bbcode_enabled = true
 	body.fit_content = false
+	body.scroll_active = true
 	body.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	body.add_theme_font_size_override("normal_font_size", 21)
-	body.add_theme_font_size_override("bold_font_size", 21)
+	body.add_theme_font_size_override("normal_font_size", 19)
+	body.add_theme_font_size_override("bold_font_size", 19)
 	body.text = (
 		"[color=#eaf4ff]"
-		+ "• [b][color=#ffd43b]Cadenas por Ki (chain_depth):[/color][/b] cada eslabón suma +35% costo de Ki (x1.0 → x1.35 → x1.70).\n\n"
-		+ "• [b][color=#ffd43b]Meteor Chase Aéreo (12 Ki × escala):[/color][/b] tras lanzar al rival en Melee, lanza un puñetazo al frente durante los 4.0 s de Follow-Up para abrir otra Cúpula Melee aérea.\n\n"
-		+ "• [b][color=#00e5ff]Persecución Post-Super (3.0 s · mín. 15 Ki):[/color][/b] al impactar un Súper sin K.O., puedes encadenar Ki Blasts sobre el humo o un Meteor Chase.\n\n"
-		+ "• [b][color=#ff6b6b]Onda Expansiva (22 Ki · Botón B / Y):[/color][/b] corta la cadena aérea/post-super del rival.\n\n"
-		+ "• [b][color=#c75bff]Beam Clash Anime:[/color][/b] la IA ya NO lanza Ki Blasts durante el choque; el haz avanza hasta 0.0 / 1.0 e impacta al instante si alguien llega a 0 Ki o desiste (0.40 s)."
+		+ "[b][color=#ffd43b]HUD FOV + Escaneo Saiyan[/color][/b]\n\n"
+		+ "• [b]HUD fijo al visor[/b]: anclado a XRCamera3D (abajo-izquierda del FOV). Hex + anillo KI + BP + iconos. Sin CanvasLayer (no se veía en Quest).\n"
+		+ "• [b]Escaneo Saiyan[/b]: rival fijado + X → lectura temporal de BP/KI. Sin fijación + X → flecha de Ki Sense solo con distancia.\n"
+		+ "• [b]Melee[/b]: barra Ki/hex de cúpula oculta. Contador de golpes en los círculos de zona.\n"
+		+ "• [b]PC[/b]: bridge desktop + controles melee en teclado/numpad.\n\n"
+		+ "[color=#8ad4ff]Cierra con Trigger / A / B · Desktop: Space, Enter, Esc o Click.[/color]"
 		+ "[/color]"
 	)
 	vbox.add_child(body)
@@ -129,17 +161,17 @@ func _build_ui() -> void:
 	vbox.add_child(btn_panel)
 
 	var btn_lbl := Label.new()
-	btn_lbl.text = "▶ PULSA TRIGGER / A / B PARA CERRAR E INICIAR COMBATE"
+	btn_lbl.text = "SPACE / CLICK / ENTER / ESC — CERRAR E INICIAR" if _desktop_mode else "PULSA TRIGGER / A / B PARA CERRAR E INICIAR"
 	btn_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	var b_set := LabelSettings.new()
-	b_set.font_size = 24
+	b_set.font_size = 22
 	b_set.font_color = Color(1.0, 1.0, 1.0)
 	btn_lbl.label_settings = b_set
 	btn_panel.add_child(btn_lbl)
 
 	panel_mesh = MeshInstance3D.new()
 	var quad := QuadMesh.new()
-	quad.size = Vector2(1.42, 0.98)
+	quad.size = Vector2(1.48, 1.10)
 	panel_mesh.mesh = quad
 
 	var mat := StandardMaterial3D.new()
@@ -165,10 +197,45 @@ func _position_in_front_of_camera() -> void:
 	rotate_object_local(Vector3.UP, PI)
 
 
+func _input(event: InputEvent) -> void:
+	if _is_closing or _input_grace_timer > 0.0:
+		return
+	if _is_desktop_confirm_event(event):
+		get_viewport().set_input_as_handled()
+		_close_and_start()
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if _is_closing or _input_grace_timer > 0.0:
+		return
+	if _is_desktop_confirm_event(event):
+		get_viewport().set_input_as_handled()
+		_close_and_start()
+
+
+func _is_desktop_confirm_event(event: InputEvent) -> bool:
+	if event is InputEventKey:
+		var key_ev: InputEventKey = event as InputEventKey
+		if key_ev.pressed and not key_ev.echo:
+			return key_ev.keycode == KEY_SPACE \
+				or key_ev.keycode == KEY_ENTER \
+				or key_ev.keycode == KEY_KP_ENTER \
+				or key_ev.keycode == KEY_ESCAPE \
+				or key_ev.physical_keycode == KEY_SPACE
+	if event is InputEventMouseButton:
+		var mouse_ev: InputEventMouseButton = event as InputEventMouseButton
+		if mouse_ev.pressed and (mouse_ev.button_index == MOUSE_BUTTON_LEFT or mouse_ev.button_index == MOUSE_BUTTON_RIGHT):
+			return true
+	if event.is_action_pressed("ui_accept"):
+		return true
+	return false
+
+
 func _process(delta: float) -> void:
 	if _is_closing:
 		return
 	_position_in_front_of_camera()
+	_refresh_desktop_sim()
 
 	if _input_grace_timer > 0.0:
 		_input_grace_timer -= delta
@@ -182,13 +249,18 @@ func _process(delta: float) -> void:
 
 
 func _is_any_confirm_pressed() -> bool:
-	if Input.is_action_just_pressed("ui_accept") or Input.is_key_pressed(KEY_SPACE) or Input.is_key_pressed(KEY_ENTER):
+	# Poll path (VR controllers / sticky keys). Desktop prefer _input events.
+	if Input.is_key_pressed(KEY_SPACE) or Input.is_key_pressed(KEY_ENTER) or Input.is_key_pressed(KEY_ESCAPE):
+		return true
+	if _desktop_mode and (Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) or Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)):
 		return true
 	for ctrl in [_left_ctrl, _right_ctrl]:
 		if ctrl and is_instance_valid(ctrl):
-			if ctrl.is_button_pressed("trigger_click") or ctrl.is_button_pressed("ax_button") or ctrl.is_button_pressed("by_button"):
+			if XRInputUtil.button_pressed(ctrl, &"trigger_click", _desktop_sim, _left_ctrl) \
+				or XRInputUtil.button_pressed(ctrl, &"ax_button", _desktop_sim, _left_ctrl) \
+				or XRInputUtil.button_pressed(ctrl, &"by_button", _desktop_sim, _left_ctrl):
 				return true
-			if ctrl.get_float("trigger") > 0.72:
+			if XRInputUtil.axis_float(ctrl, &"trigger", _desktop_sim, _left_ctrl) > 0.72:
 				return true
 	return false
 

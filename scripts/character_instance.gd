@@ -24,6 +24,8 @@ var current_transformation_index: int = -1
 var _active_np_multiplier: float = 1.0
 var _bp_popup_cooldown: float = 0.0
 var _pending_bp_popup_accum: float = 0.0
+var _bp_delta_popup_label: Label3D = null
+var _bp_delta_popup_tween: Tween = null
 var _passive_regen_cooldown: float = 0.0
 var _passive_notify_accum: float = 0.0
 var unlocked_powers: Array[String] = []
@@ -216,6 +218,9 @@ var melee_approach_progress: float = 0.0
 var _power_cooldowns: Dictionary = {}
 var global_super_recovery_timer: float = 0.0
 const GLOBAL_SUPER_RECOVERY_SEC: float = 3.0
+var super_meter: float = 0.0
+var super_meter_waived: bool = false
+var super_launch_ki_prepaid: bool = false
 var comeback_zenkai_timer: float = 0.0
 const COMEBACK_ZENKAI_DURATION_SEC: float = 15.0
 var _limit_break_tiers_used: Array[int] = []
@@ -791,6 +796,12 @@ func swap_character_data(new_data: CharacterData) -> void:
 
 
 func _exit_tree() -> void:
+	if _bp_delta_popup_tween and is_instance_valid(_bp_delta_popup_tween):
+		_bp_delta_popup_tween.kill()
+		_bp_delta_popup_tween = null
+	if _bp_delta_popup_label and is_instance_valid(_bp_delta_popup_label):
+		_bp_delta_popup_label.queue_free()
+		_bp_delta_popup_label = null
 	if _ko_fall_tween and is_instance_valid(_ko_fall_tween):
 		_ko_fall_tween.kill()
 		_ko_fall_tween = null
@@ -1914,6 +1925,11 @@ func _get_player_xr_camera() -> Camera3D:
 	return null
 
 
+func _hide_bp_delta_popup() -> void:
+	if _bp_delta_popup_label and is_instance_valid(_bp_delta_popup_label):
+		_bp_delta_popup_label.visible = false
+
+
 func _spawn_bp_delta_popup(delta_bp: float, custom_tag: String = "") -> void:
 	if absf(delta_bp) < 80.0 and custom_tag == "":
 		return
@@ -1923,14 +1939,26 @@ func _spawn_bp_delta_popup(delta_bp: float, custom_tag: String = "") -> void:
 	if not cam or not is_instance_valid(cam):
 		return
 
-	var lbl := Label3D.new()
-	lbl.name = "BPDeltaPopup_" + str(Time.get_ticks_msec())
-	lbl.billboard = BaseMaterial3D.BILLBOARD_DISABLED
-	lbl.no_depth_test = true
-	lbl.pixel_size = 0.0014
-	lbl.font_size = 24
-	lbl.outline_size = 10
-	lbl.render_priority = 115
+	if _bp_delta_popup_tween and is_instance_valid(_bp_delta_popup_tween):
+		_bp_delta_popup_tween.kill()
+		_bp_delta_popup_tween = null
+
+	var lbl: Label3D = _bp_delta_popup_label
+	if lbl == null or not is_instance_valid(lbl):
+		lbl = Label3D.new()
+		lbl.name = "BPDeltaPopup"
+		lbl.billboard = BaseMaterial3D.BILLBOARD_DISABLED
+		lbl.no_depth_test = true
+		lbl.pixel_size = 0.0014
+		lbl.font_size = 24
+		lbl.outline_size = 10
+		lbl.render_priority = 115
+		_bp_delta_popup_label = lbl
+	if lbl.get_parent() != cam:
+		if lbl.get_parent():
+			lbl.reparent(cam)
+		else:
+			cam.add_child(lbl)
 
 	var int_delta: int = int(roundf(delta_bp))
 	var sign_str: String = "+" if int_delta >= 0 else "-"
@@ -1947,9 +1975,8 @@ func _spawn_bp_delta_popup(delta_bp: float, custom_tag: String = "") -> void:
 		col = Color(1.0, 0.88, 0.18)
 	lbl.modulate = col
 	lbl.outline_modulate = Color(0.0, 0.0, 0.0, 0.95)
+	lbl.visible = true
 
-	# Anclar directamente a la cámara del jugador para que siempre sea legible sin importar la distancia ni desplazamientos
-	cam.add_child(lbl)
 	var side_off: float = -0.24 if is_player else 0.24
 	var jitter_y: float = randf_range(-0.03, 0.04)
 	var start_local := Vector3(side_off, 0.16 + jitter_y, -1.20)
@@ -1959,7 +1986,8 @@ func _spawn_bp_delta_popup(delta_bp: float, custom_tag: String = "") -> void:
 	tw.tween_property(lbl, "position:y", start_local.y + 0.16, 1.15).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
 	tw.tween_property(lbl, "modulate:a", 0.0, 1.15).set_delay(0.30)
 	tw.tween_property(lbl, "outline_modulate:a", 0.0, 1.15).set_delay(0.30)
-	tw.chain().tween_callback(lbl.queue_free)
+	tw.chain().tween_callback(_hide_bp_delta_popup)
+	_bp_delta_popup_tween = tw
 
 
 func _get_furia_bp_multiplier() -> float:
@@ -2767,12 +2795,96 @@ func start_power_cooldown(tech_name: String) -> void:
 	global_super_recovery_timer = GLOBAL_SUPER_RECOVERY_SEC
 
 
+static func super_charge_power_mult(charge_ratio: float) -> float:
+	var t: float = clampf(charge_ratio, 0.55, 1.35)
+	if t <= 1.0:
+		return lerpf(0.62, 1.0, (t - 0.55) / 0.45)
+	return lerpf(1.0, 1.25, (t - 1.0) / 0.35)
+
+
+static func is_heavy_super_name(tech_name: String) -> bool:
+	var low: String = tech_name.to_lower()
+	return ("final flash" in low) or ("final explosion" in low) or ("gamma" in low) or ("genkidama" in low) or ("big bang" in low) or ("super kamehameha" in low)
+
+
+func note_melee_super_meter(landed_hit: bool) -> void:
+	var cfg: KiEconomyConfig = KiEconomyConfig.get_default()
+	var gain: float = float(cfg.super_meter_per_hit_landed) if landed_hit else float(cfg.super_meter_per_hit_taken)
+	super_meter = clampf(super_meter + gain, 0.0, 100.0)
+
+
+func super_meter_threshold(power: Resource) -> float:
+	var cfg: KiEconomyConfig = KiEconomyConfig.get_default()
+	if power == null:
+		return float(cfg.super_meter_base_open)
+	var tech: String = String(power.power_name)
+	return float(cfg.super_meter_heavy_open) if is_heavy_super_name(tech) else float(cfg.super_meter_base_open)
+
+
+func super_meter_spend(power: Resource) -> float:
+	var cfg: KiEconomyConfig = KiEconomyConfig.get_default()
+	if power == null:
+		return float(cfg.super_meter_base_spend)
+	return float(cfg.super_meter_heavy_spend) if is_heavy_super_name(String(power.power_name)) else float(cfg.super_meter_base_spend)
+
+
+func super_meter_factor(power: Resource, allow_below: bool) -> float:
+	var cfg: KiEconomyConfig = KiEconomyConfig.get_default()
+	var floor_v: float = float(cfg.super_meter_potency_floor)
+	if is_in_zenkai_state and power != null and bool(power.get("is_finisher")):
+		return 1.0
+	var threshold: float = super_meter_threshold(power)
+	var meter_now: float = 100.0 if (is_in_zenkai_state and power != null and bool(power.get("is_finisher"))) else super_meter
+	if meter_now + 0.01 < threshold:
+		return floor_v if allow_below else 0.0
+	var span: float = maxf(100.0 - threshold, 1.0)
+	var u: float = clampf((meter_now - threshold) / span, 0.0, 1.0)
+	return lerpf(floor_v, 1.0, u)
+
+
+func consume_super_meter(power: Resource, allow_below: bool) -> float:
+	var factor: float = super_meter_factor(power, allow_below)
+	if factor <= 0.0 and not allow_below:
+		return 0.0
+	var spend: float = super_meter_spend(power)
+	super_meter = clampf(super_meter - spend, 0.0, 100.0)
+	super_meter_waived = false
+	return factor if factor > 0.0 else float(KiEconomyConfig.get_default().super_meter_potency_floor)
+
+
+func get_super_charge_full_sec(tech_name: String) -> float:
+	var lookup: String = tech_name
+	match tech_name:
+		"galick_ho":
+			lookup = "Galick Ho"
+		"big_bang":
+			lookup = "Big Bang Attack"
+		"final_flash":
+			lookup = "Final Flash"
+		"kamehameha":
+			lookup = "Super Kamehameha" if is_in_zenkai_state else "Kamehameha"
+		"genkidama":
+			lookup = "Genkidama"
+	var power: PowerData = get_power_by_name(lookup)
+	if power == null and character_data and character_data.powers:
+		for p in character_data.powers:
+			if p and String(p.gesture_trigger) == tech_name:
+				power = p
+				break
+	if power and power.get("charge_duration_sec") != null:
+		return maxf(float(power.charge_duration_sec), 0.6)
+	return 1.8
+
+
 func is_power_usable(power: Resource) -> bool:
 	if power == null:
 		return false
 	var is_ki_blast: bool = String(power.gesture_trigger).to_lower() == "ki_blast"
 	var opp: Node3D = _get_opponent()
 	var is_counter_clash: bool = opp != null and is_instance_valid(opp) and bool(opp.get("is_in_beam_sequence"))
+	var meter_open: bool = is_ki_blast or is_counter_clash or super_meter_waived or bool(get("is_in_followup_bullet_time")) or (is_in_zenkai_state and bool(power.get("is_finisher"))) or super_meter + 0.01 >= super_meter_threshold(power)
+	if not is_ki_blast and not meter_open:
+		return false
 
 	# Anti-spam: cooldown individual + ventana global post-Súper (3.0s), exento para Ki Blast o contraataque en Beam Clash
 	if not is_ki_blast and not is_counter_clash:
@@ -2807,6 +2919,9 @@ func get_power_block_reason(power: Resource) -> String:
 	var is_ki_blast: bool = String(power.gesture_trigger).to_lower() == "ki_blast"
 	var opp: Node3D = _get_opponent()
 	var is_counter_clash: bool = opp != null and is_instance_valid(opp) and bool(opp.get("is_in_beam_sequence"))
+	if not is_ki_blast and not is_counter_clash and not super_meter_waived and not bool(get("is_in_followup_bullet_time")):
+		if not (is_in_zenkai_state and bool(power.get("is_finisher"))) and super_meter + 0.01 < super_meter_threshold(power):
+			return "⚡ %s se gana peleando (%d/%d)" % [power.power_name, int(super_meter), int(super_meter_threshold(power))]
 	if not is_ki_blast and not is_counter_clash:
 		if global_super_recovery_timer > 0.0:
 			return "⏳ Recuperación post-Super: %.1fs" % global_super_recovery_timer
@@ -2851,10 +2966,10 @@ func _shorten_power_hud_name(p_name: String) -> String:
 	return p_name.substr(0, 7)
 
 
-func get_super_cooldowns_hud_text() -> String:
+func get_super_cooldown_slots() -> Array[Dictionary]:
+	var slots: Array[Dictionary] = []
 	if not character_data or character_data.powers.is_empty():
-		return ""
-	var parts: Array[String] = []
+		return slots
 	var np_ratio: float = current_np / maxf(get_active_max_np(), 1.0)
 	for p in character_data.powers:
 		if p == null or String(p.gesture_trigger).to_lower() == "ki_blast":
@@ -2864,19 +2979,43 @@ func get_super_cooldowns_hud_text() -> String:
 			continue
 		if current_transformation and p.forbidden_transformations.has(current_transformation.form_name) and not is_in_zenkai_state:
 			continue
-		var short_n: String = _shorten_power_hud_name(p.power_name)
 		var rem_cd: float = get_power_cooldown_remaining(p.power_name)
 		var min_ratio: float = float(p.min_np_ratio) if p.get("min_np_ratio") != null else 0.0
+		var need_meter: float = super_meter_threshold(p)
+		var meter_locked: bool = super_meter + 0.01 < need_meter and not (is_in_zenkai_state and bool(p.get("is_finisher")))
+		var locked: bool = meter_locked or (not is_in_zenkai_state and current_transformation == null and min_ratio > 0.0 and np_ratio < min_ratio)
+		var icon_fn: String = "finisher_lv2.png" if bool(p.get("is_finisher")) else "icon_burst.png"
+		if "kamehameha" in String(p.power_name).to_lower() or "galick" in String(p.power_name).to_lower():
+			icon_fn = "icon_ki_blast.png"
+		slots.append({
+			"name": String(p.power_name),
+			"short": _shorten_power_hud_name(p.power_name),
+			"cd": rem_cd,
+			"ready": rem_cd <= 0.05 and not locked,
+			"locked": locked,
+			"meter": super_meter,
+			"meter_need": need_meter,
+			"icon": icon_fn
+		})
+		if slots.size() >= 4:
+			break
+	return slots
+
+
+func get_super_cooldowns_hud_text() -> String:
+	var slots: Array[Dictionary] = get_super_cooldown_slots()
+	if slots.is_empty():
+		return ""
+	var parts: Array[String] = []
+	for s in slots:
+		var short_n: String = String(s.get("short", ""))
+		var rem_cd: float = float(s.get("cd", 0.0))
 		if rem_cd > 0.05:
 			parts.append("%s:⌛%.0fs" % [short_n, ceilf(rem_cd)])
-		elif not is_in_zenkai_state and current_transformation == null and min_ratio > 0.0 and np_ratio < min_ratio:
+		elif bool(s.get("locked", false)):
 			parts.append("%s:🔒" % short_n)
 		else:
 			parts.append("%s:✓" % short_n)
-		if parts.size() >= 4:
-			break
-	if parts.is_empty():
-		return ""
 	var joined: String = " ".join(parts)
 	if global_super_recovery_timer > 0.05:
 		return "⏳%.1fs | %s" % [global_super_recovery_timer, joined]
@@ -3665,8 +3804,10 @@ func _process_player_arms_ik() -> void:
 
 	var left_ctrl: XRController3D = origin.get_node_or_null("LeftHand")
 	var right_ctrl: XRController3D = origin.get_node_or_null("RightHand")
+	var desktop_sim: Node = origin.get_node_or_null("DesktopXRSimulator")
+	var sim_active: bool = desktop_sim != null and is_instance_valid(desktop_sim) and bool(desktop_sim.get("sim_active"))
 
-	if left_ctrl and left_ctrl.get_is_active():
+	if left_ctrl and (sim_active or left_ctrl.get_is_active()):
 		var l_basis = left_ctrl.global_transform.basis
 		var l_wrist_pos = left_ctrl.global_position + l_basis * Vector3(0.0, -0.015, 0.065)
 		_solve_arm_ik(
@@ -3677,11 +3818,11 @@ func _process_player_arms_ik() -> void:
 			l_basis,
 			true
 		)
-		var l_trig = left_ctrl.get_float("trigger")
-		var l_grip = left_ctrl.get_float("grip")
+		var l_trig = XRInputUtil.axis_float(left_ctrl, &"trigger", desktop_sim, left_ctrl)
+		var l_grip = XRInputUtil.axis_float(left_ctrl, &"grip", desktop_sim, left_ctrl)
 		_apply_finger_curls_to_skeleton(skeleton, "Left", l_trig, l_grip)
 
-	if right_ctrl and right_ctrl.get_is_active():
+	if right_ctrl and (sim_active or right_ctrl.get_is_active()):
 		var r_basis = right_ctrl.global_transform.basis
 		var r_wrist_pos = right_ctrl.global_position + r_basis * Vector3(0.0, -0.015, 0.065)
 		_solve_arm_ik(
@@ -3692,8 +3833,8 @@ func _process_player_arms_ik() -> void:
 			r_basis,
 			false
 		)
-		var r_trig = right_ctrl.get_float("trigger")
-		var r_grip = right_ctrl.get_float("grip")
+		var r_trig = XRInputUtil.axis_float(right_ctrl, &"trigger", desktop_sim, left_ctrl)
+		var r_grip = XRInputUtil.axis_float(right_ctrl, &"grip", desktop_sim, left_ctrl)
 		_apply_finger_curls_to_skeleton(skeleton, "Right", r_trig, r_grip)
 
 
@@ -4379,6 +4520,34 @@ func is_vulnerable_defenseless() -> bool:
 	)
 
 
+## Pure: aplica Air Brake / meta stale al abrir la cúpula tras melee chase.
+static func resolve_chase_dome_bonuses(
+	recovered: bool,
+	live_vuln: bool,
+	has_stale_meta: bool,
+	stale_meta_value: bool,
+	bonus_hits: int,
+	dmg_mult: float
+) -> Dictionary:
+	var out_hits: int = bonus_hits
+	var out_dmg: float = dmg_mult
+	var out_vuln: bool = live_vuln
+	var clear_meta: bool = false
+	if recovered:
+		out_hits = 0
+		out_dmg = 1.0
+		clear_meta = has_stale_meta
+	elif has_stale_meta:
+		out_vuln = out_vuln or stale_meta_value
+		clear_meta = true
+	return {
+		"bonus_hits": out_hits,
+		"dmg_mult": out_dmg,
+		"defenseless": out_vuln,
+		"clear_meta": clear_meta
+	}
+
+
 func enter_airborne_launched(atk_bp: float, strike_factor: float = 1.0, air_drag: float = 24.0) -> void:
 	if is_match_over:
 		return
@@ -5004,14 +5173,29 @@ func _start_melee_bullet_time(opponent: Node3D) -> void:
 	is_in_bullet_time = true
 	if opponent.has_method("set"):
 		opponent.set("is_in_bullet_time", true)
-	var allowed_hits: int = calculate_melee_attack_count(self, opponent) + pending_followup_bonus_hits
+	var bonus_hits: int = pending_followup_bonus_hits
 	var fu_dmg_mult: float = pending_followup_damage_mult
 	pending_ambush_bonus_hits = 0
 	pending_followup_bonus_hits = 0
 	pending_followup_damage_mult = 1.0
 	is_ambush_dash = false
+
+	# Live recovery wins over stale Follow-Up snapshot (Air Brake mid-chase).
+	var live_vuln: bool = bool(opponent.get("is_defenseless_crash"))
+	if opponent.has_method("is_vulnerable_defenseless"):
+		live_vuln = live_vuln or bool(opponent.is_vulnerable_defenseless())
+	var recovered: bool = String(opponent.get("airborne_recovery_state")) == "RECOVERED"
+	var has_meta_fd: bool = opponent.has_meta("followup_melee_defenseless")
+	var meta_fd: bool = bool(opponent.get_meta("followup_melee_defenseless")) if has_meta_fd else false
+	var chase_res: Dictionary = resolve_chase_dome_bonuses(recovered, live_vuln, has_meta_fd, meta_fd, bonus_hits, fu_dmg_mult)
+	bonus_hits = int(chase_res.get("bonus_hits", 0))
+	fu_dmg_mult = float(chase_res.get("dmg_mult", 1.0))
+	live_vuln = bool(chase_res.get("defenseless", false))
+	if bool(chase_res.get("clear_meta", false)) and has_meta_fd:
+		opponent.remove_meta("followup_melee_defenseless")
+
+	var allowed_hits: int = calculate_melee_attack_count(self, opponent) + bonus_hits
 	var duration: float = float(allowed_hits) * 1.35 + 0.80
-	print("[CharacterInstance] ¡Iniciando Melee Secuencial! Golpes permitidos: %d | Duración: %.2fs" % [allowed_hits, duration])
 
 	# 0. Alinear milimétricamente a distancia cuerpo a cuerpo y frenar inercia
 	velocity = Vector3.ZERO
@@ -5059,13 +5243,7 @@ func _start_melee_bullet_time(opponent: Node3D) -> void:
 	if target_scene_dome:
 		target_scene_dome.add_child(active_target_dome)
 	active_target_dome.set("attacker_damage_mult", fu_dmg_mult)
-	var def_vuln_melee: bool = bool(opponent.get("is_defenseless_crash"))
-	if opponent.has_method("is_vulnerable_defenseless"):
-		def_vuln_melee = def_vuln_melee or bool(opponent.is_vulnerable_defenseless())
-	if opponent.has_meta("followup_melee_defenseless"):
-		def_vuln_melee = def_vuln_melee or bool(opponent.get_meta("followup_melee_defenseless"))
-		opponent.remove_meta("followup_melee_defenseless")
-	active_target_dome.set("defender_is_defenseless", def_vuln_melee)
+	active_target_dome.set("defender_is_defenseless", live_vuln)
 	active_target_dome.setup(self, opponent, duration, allowed_hits)
 	active_target_dome.bullet_time_completed.connect(_on_bullet_time_completed.bind(opponent))
 	active_target_dome.finisher_triggered.connect(_on_bullet_time_finisher.bind(opponent))
@@ -5252,6 +5430,7 @@ func apply_meteor_crater_setup(victim: Node3D, crater_pos: Vector3) -> void:
 		var dd_c: DramaticDirector = DramaticDirector.get_active(get_tree())
 		if dd_c:
 			dd_c.spawn_persistent_crater(ground_pt + Vector3(0.0, 0.04, 0.0), 1.35, true)
+		ZenkaiVFXManager.spawn_zenkai_crater_decal(get_tree(), ground_pt + Vector3(0.0, 0.05, 0.0), 3.1, Color(0.78, 0.46, 0.18, 0.90))
 		var adm_c: ArenaDestructionManager = ArenaDestructionManager.get_active(get_tree())
 		if adm_c:
 			adm_c.apply_floor_seismic_impact(ground_pt, victim, self, 28.0)

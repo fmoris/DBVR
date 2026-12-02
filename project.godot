@@ -20,6 +20,7 @@ config/icon="res://icon.svg"
 MetaManager="*res://scripts/MetaManager.gd"
 AudioActionManager="*res://scripts/AudioActionManager.gd"
 VoiceCombatManager="*res://scripts/VoiceCombatManager.gd"
+CombatActionBus="*res://scripts/CombatActionBus.gd"
 
 [audio]
 

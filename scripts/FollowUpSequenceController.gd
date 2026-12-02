@@ -16,7 +16,7 @@ enum FollowUpState {
 	HITSTOP,
 	RAMP_TO_BT,
 	DECISION_WINDOW,
-	MINI_MELEE_CHASE,
+	MINI_MELEE_CHASE, ## Marker one-shot en choose_melee_chase → start_flight → _finish_sequence (sin brazo _process).
 	MINI_VANISH_HAMMER,
 	MINI_FAST_SUPER_CHARGE,
 	MINI_KI_BARRAGE_ATK,
@@ -28,6 +28,7 @@ enum FollowUpState {
 signal sequence_finished(action_chosen: String, chain_depth: int)
 
 const ProceduralKiProjectileScript = preload("res://scripts/ProceduralKiProjectile.gd")
+const XRInputUtil = preload("res://scripts/xr_input_util.gd")
 const ZENKAI_UI_DIR: String = "res://assets/ui_zenkai/"
 const BARRAGE_KNOCKDOWN_HOLD_SEC: float = 0.28
 
@@ -195,9 +196,12 @@ func start_sequence(p_attacker: Node3D, p_defender: Node3D, p_strike_factor: flo
 	attacker.set("followup_bullet_time_timer", _intro_pause_total + _ramp_total + _decision_total + 4.0)
 
 	if p_award_launch_bonus:
-		var launch_bonus: float = float(cfg.followup_launch_ki_bonus) if cfg.get("followup_launch_ki_bonus") != null else 14.0
-		if attacker.has_method("recharge_ki"):
-			attacker.recharge_ki(launch_bonus)
+		var already_paid: bool = bool(attacker.get("super_launch_ki_prepaid"))
+		attacker.set("super_launch_ki_prepaid", false)
+		if not already_paid:
+			var launch_bonus: float = float(cfg.followup_launch_ki_bonus) if cfg.get("followup_launch_ki_bonus") != null else 14.0
+			if attacker.has_method("recharge_ki"):
+				attacker.recharge_ki(launch_bonus)
 
 	var atk_bp: float = float(attacker.get("current_np")) if attacker.get("current_np") != null else 10000.0
 	var already_crashed: bool = bool(defender.get("is_defenseless_crash")) or (int(defender.get("vulnerability_state")) if defender.get("vulnerability_state") != null else 0) == 3
@@ -279,32 +283,20 @@ func _get_desktop_sim() -> Node:
 	return null
 
 
+func _is_left_controller(ctrl: XRController3D) -> bool:
+	return XRInputUtil.is_left_controller(ctrl, _get_player_controller("LeftHand"))
+
+
 func _ctrl_pressed(ctrl: XRController3D, action_name: StringName) -> bool:
-	if not ctrl or not is_instance_valid(ctrl):
-		return false
-	var sim: Node = _get_desktop_sim()
-	if sim and bool(sim.get("sim_active")):
-		return bool(sim.call("get_button_pressed", ctrl.name == "LeftHand", action_name))
-	return ctrl.is_button_pressed(action_name)
+	return XRInputUtil.button_pressed(ctrl, action_name, _get_desktop_sim(), _get_player_controller("LeftHand"))
 
 
 func _ctrl_float(ctrl: XRController3D, action_name: StringName) -> float:
-	if not ctrl or not is_instance_valid(ctrl):
-		return 0.0
-	var sim: Node = _get_desktop_sim()
-	if sim and bool(sim.get("sim_active")):
-		return float(sim.call("get_float", ctrl.name == "LeftHand", action_name))
-	return ctrl.get_float(action_name)
+	return XRInputUtil.axis_float(ctrl, action_name, _get_desktop_sim(), _get_player_controller("LeftHand"))
 
 
 func _ctrl_vec2(ctrl: XRController3D, action_name: StringName) -> Vector2:
-	if not ctrl or not is_instance_valid(ctrl):
-		return Vector2.ZERO
-	var sim: Node = _get_desktop_sim()
-	if sim and bool(sim.get("sim_active")):
-		var v: Variant = sim.call("get_vector2", ctrl.name == "LeftHand", action_name)
-		return v as Vector2 if v is Vector2 else Vector2.ZERO
-	return ctrl.get_vector2(action_name)
+	return XRInputUtil.axis_vec2(ctrl, action_name, _get_desktop_sim(), _get_player_controller("LeftHand"))
 
 
 func _pulse_attacker_hands(freq: float, amp: float, dur: float) -> void:
@@ -431,8 +423,7 @@ func _enter_intro_pause(p_reason: String = "") -> void:
 			_show_followup_center_prompt("¡SIGUE LA CADENA!", "REBOTE Z x%d — ELIGE ACCION" % chain_depth, Color(1.0, 0.86, 0.20), 1.0, 3)
 		else:
 			_show_followup_center_prompt("¡CONTINUA LA SECUENCIA!", "MELEE, MARTILLO, SUPER O LLUVIA", Color(1.0, 0.88, 0.22), 1.0, 3)
-	elif defender and is_instance_valid(defender) and bool(defender.get("is_player")):
-		_show_followup_center_prompt("¡RECUPERATE Y DEFIENDE!", "AGITA PARA ESTABILIZARTE", Color(0.28, 0.92, 1.0), 1.0, 3)
+	# Defender already reads the visor status HUD. A second center prompt overlaps those two lines.
 	var pf: Node3D = _get_player_fighter()
 	if pf and is_instance_valid(pf) and pf.has_method("_get_gesture_tree"):
 		var gss: Node = pf._get_gesture_tree()
@@ -534,10 +525,10 @@ func _poll_player_decision_gestures(real_dt: float) -> void:
 	if not lc or not rc or not cam:
 		return
 
-	var l_grip: bool = _ctrl_float(lc, &"grip") > 0.45 or _ctrl_pressed(lc, &"grip_click")
-	var l_trig: bool = _ctrl_float(lc, &"trigger") > 0.45 or _ctrl_pressed(lc, &"trigger_click")
-	var r_grip: bool = _ctrl_float(rc, &"grip") > 0.45 or _ctrl_pressed(rc, &"grip_click")
-	var r_trig: bool = _ctrl_float(rc, &"trigger") > 0.45 or _ctrl_pressed(rc, &"trigger_click")
+	var l_grip: bool = _ctrl_float(lc, &"grip") > XRInputUtil.FOLLOWUP_GUARD or _ctrl_pressed(lc, &"grip_click")
+	var l_trig: bool = _ctrl_float(lc, &"trigger") > XRInputUtil.FOLLOWUP_GUARD or _ctrl_pressed(lc, &"trigger_click")
+	var r_grip: bool = _ctrl_float(rc, &"grip") > XRInputUtil.FOLLOWUP_GUARD or _ctrl_pressed(rc, &"grip_click")
+	var r_trig: bool = _ctrl_float(rc, &"trigger") > XRInputUtil.FOLLOWUP_GUARD or _ctrl_pressed(rc, &"trigger_click")
 	var l_fist: bool = l_grip and l_trig
 	var r_fist: bool = r_grip and r_trig
 
@@ -608,6 +599,8 @@ func _poll_ai_decision(real_dt: float) -> void:
 
 
 func notify_super_charge_started(_tech_name: String = "") -> void:
+	if attacker and is_instance_valid(attacker):
+		attacker.set("super_meter_waived", true)
 	if not is_active:
 		return
 	if state == FollowUpState.DECISION_WINDOW or state == FollowUpState.RAMP_TO_BT or state == FollowUpState.HITSTOP:
@@ -671,6 +664,8 @@ func choose_ai_fast_super() -> bool:
 			defender._log_combat_event("🔥 ¡RIVAL CARGANDO SÚPER 2.4x! Prepárate para Z-Vanish, Desvío o Choque.", "warning")
 	last_action_chosen = "fast_super"
 	_finish_sequence("fast_super", false)
+	if attacker and is_instance_valid(attacker):
+		attacker.set("super_meter_waived", true)
 	if ai_ctrl.has_method("trigger_followup_fast_super"):
 		ai_ctrl.call("trigger_followup_fast_super", fast_mult)
 	elif ai_ctrl.has_method("_transition_to"):
@@ -796,8 +791,8 @@ func _process_mini_vanish_hammer(real_dt: float) -> void:
 		var lc: XRController3D = _get_player_controller("LeftHand")
 		var rc: XRController3D = _get_player_controller("RightHand")
 		var cam: Camera3D = _get_player_camera()
-		var l_fist: bool = lc != null and (_ctrl_float(lc, &"grip") > 0.40 or _ctrl_pressed(lc, &"grip_click"))
-		var r_fist: bool = rc != null and (_ctrl_float(rc, &"grip") > 0.40 or _ctrl_pressed(rc, &"grip_click"))
+		var l_fist: bool = lc != null and (_ctrl_float(lc, &"grip") > XRInputUtil.FOLLOWUP_FIST_GRIP or _ctrl_pressed(lc, &"grip_click"))
+		var r_fist: bool = rc != null and (_ctrl_float(rc, &"grip") > XRInputUtil.FOLLOWUP_FIST_GRIP or _ctrl_pressed(rc, &"grip_click"))
 		var avg_vy: float = (_vel_l_real.y + _vel_r_real.y) * 0.5
 		var below_chest: bool = false
 		if cam and lc and rc:
@@ -821,8 +816,8 @@ func _process_mini_vanish_hammer(real_dt: float) -> void:
 
 
 func _is_guard_x_held(lc: XRController3D, rc: XRController3D) -> bool:
-	var l_grip: bool = _ctrl_float(lc, &"grip") > 0.45 or _ctrl_pressed(lc, &"grip_click")
-	var r_grip: bool = _ctrl_float(rc, &"grip") > 0.45 or _ctrl_pressed(rc, &"grip_click")
+	var l_grip: bool = _ctrl_float(lc, &"grip") > XRInputUtil.FOLLOWUP_GUARD or _ctrl_pressed(lc, &"grip_click")
+	var r_grip: bool = _ctrl_float(rc, &"grip") > XRInputUtil.FOLLOWUP_GUARD or _ctrl_pressed(rc, &"grip_click")
 	if not (l_grip and r_grip):
 		return false
 	var sim: Node = _get_desktop_sim()
@@ -1017,8 +1012,8 @@ func _process_mini_ki_barrage_atk(real_dt: float) -> void:
 	_barrage_shot_cd = maxf(_barrage_shot_cd - real_dt, 0.0)
 	var lc: XRController3D = _get_player_controller("LeftHand")
 	var rc: XRController3D = _get_player_controller("RightHand")
-	var l_grip: bool = _ctrl_float(lc, &"grip") > 0.45 or _ctrl_pressed(lc, &"grip_click")
-	var r_grip: bool = _ctrl_float(rc, &"grip") > 0.45 or _ctrl_pressed(rc, &"grip_click")
+	var l_grip: bool = _ctrl_float(lc, &"grip") > XRInputUtil.FOLLOWUP_GUARD or _ctrl_pressed(lc, &"grip_click")
+	var r_grip: bool = _ctrl_float(rc, &"grip") > XRInputUtil.FOLLOWUP_GUARD or _ctrl_pressed(rc, &"grip_click")
 	if l_grip or r_grip:
 		_barrage_grip_hold += real_dt
 		var pct: int = clampi(int(roundf((_barrage_grip_hold / BARRAGE_KNOCKDOWN_HOLD_SEC) * 100.0)), 0, 100)
@@ -1039,8 +1034,8 @@ func _process_mini_ki_barrage_atk(real_dt: float) -> void:
 			_status_label.text = "💥 ¡LLUVIA RENZOKU! Gatillos: Suspender | ✊ Mantén GRIP: ¡Lanzar de nuevo!"
 			_status_label.modulate = Color(0.35, 0.96, 1.0)
 
-	var l_trig: bool = _ctrl_float(lc, &"trigger") > 0.45 or _ctrl_pressed(lc, &"trigger_click")
-	var r_trig: bool = _ctrl_float(rc, &"trigger") > 0.45 or _ctrl_pressed(rc, &"trigger_click")
+	var l_trig: bool = _ctrl_float(lc, &"trigger") > XRInputUtil.FOLLOWUP_GUARD or _ctrl_pressed(lc, &"trigger_click")
+	var r_trig: bool = _ctrl_float(rc, &"trigger") > XRInputUtil.FOLLOWUP_GUARD or _ctrl_pressed(rc, &"trigger_click")
 	var fresh_l: bool = l_trig and not _barrage_prev_trig_l
 	var fresh_r: bool = r_trig and not _barrage_prev_trig_r
 	_barrage_prev_trig_l = l_trig
@@ -1247,10 +1242,10 @@ func _process_mini_ki_barrage_def(real_dt: float) -> void:
 
 	var lc: XRController3D = _get_player_controller("LeftHand")
 	var rc: XRController3D = _get_player_controller("RightHand")
-	var l_grip: bool = _ctrl_float(lc, &"grip") > 0.45 or _ctrl_pressed(lc, &"grip_click")
-	var r_grip: bool = _ctrl_float(rc, &"grip") > 0.45 or _ctrl_pressed(rc, &"grip_click")
-	var l_trig: bool = _ctrl_float(lc, &"trigger") > 0.45 or _ctrl_pressed(lc, &"trigger_click")
-	var r_trig: bool = _ctrl_float(rc, &"trigger") > 0.45 or _ctrl_pressed(rc, &"trigger_click")
+	var l_grip: bool = _ctrl_float(lc, &"grip") > XRInputUtil.FOLLOWUP_GUARD or _ctrl_pressed(lc, &"grip_click")
+	var r_grip: bool = _ctrl_float(rc, &"grip") > XRInputUtil.FOLLOWUP_GUARD or _ctrl_pressed(rc, &"grip_click")
+	var l_trig: bool = _ctrl_float(lc, &"trigger") > XRInputUtil.FOLLOWUP_GUARD or _ctrl_pressed(lc, &"trigger_click")
+	var r_trig: bool = _ctrl_float(rc, &"trigger") > XRInputUtil.FOLLOWUP_GUARD or _ctrl_pressed(rc, &"trigger_click")
 	var fresh_deflect: bool = ((l_trig and not l_grip and not _def_trig_prev_l) or (r_trig and not r_grip and not _def_trig_prev_r))
 	_def_trig_prev_l = l_trig
 	_def_trig_prev_r = r_trig
@@ -1629,33 +1624,28 @@ func _refresh_intro_pause_hud() -> void:
 func _refresh_status_hud_for_defender() -> void:
 	if not _status_label or not is_instance_valid(_status_label):
 		return
+	if _def_actions_label and is_instance_valid(_def_actions_label):
+		_def_actions_label.text = ""
 	var v_state: int = int(defender.get("vulnerability_state")) if defender.get("vulnerability_state") != null else 0
-	if v_state == 3:
+	var stamped: bool = v_state == 3 or bool(defender.get("is_defenseless_crash"))
+	if stamped:
 		var t_rem: float = float(defender.get("crashed_stamped_timer")) if defender.get("crashed_stamped_timer") != null else 0.0
 		_status_label.text = "💥 ESTAMPADO (%.1fs) — SIN DEFENSA" % maxf(t_rem, 0.0)
 		_status_label.modulate = Color(1.0, 0.28, 0.18)
-		if _def_actions_label and is_instance_valid(_def_actions_label):
-			_def_actions_label.text = "No puedes despertar ni bloquear el siguiente ataque"
-			_def_actions_label.modulate = Color(1.0, 0.62, 0.55)
-	elif v_state == 2:
-		_status_label.text = "✅ ¡ESTABILIZADO! — PREPÁRATE A DEFENDER"
-		_status_label.modulate = Color(0.28, 1.0, 0.55)
-		if _def_actions_label and is_instance_valid(_def_actions_label):
-			_def_actions_label.text = "🕹️ Stick Z-Vanish | 💥 Trigger Desvío | 🛡️ Guardia X"
-			_def_actions_label.modulate = Color(0.75, 1.0, 0.85)
 	elif v_state == 1:
 		var diff_lbl: String = String(defender.get("air_brake_difficulty_label")) if defender.get("air_brake_difficulty_label") != null else "NORMAL"
 		if diff_lbl.is_empty():
 			diff_lbl = "NORMAL"
-		_status_label.text = "⚡ ACCIÓN: AGITA AMBOS CONTROLES (%s)" % diff_lbl
+		_status_label.text = "⚡ AGITA AMBOS CONTROLES (%s)" % diff_lbl
 		_status_label.modulate = Color(1.0, 0.85, 0.25)
+	elif v_state == 2:
+		_status_label.text = "✅ ESTABILIZADO — PREPÁRATE A DEFENDER"
+		_status_label.modulate = Color(0.28, 1.0, 0.55)
 		if _def_actions_label and is_instance_valid(_def_actions_label):
-			_def_actions_label.text = "Al estabilizarte: 🕹️ Stick Z-Vanish | 💥 Trigger Desvío | 🛡️ Guardia X"
-			_def_actions_label.modulate = Color(0.85, 0.94, 1.0)
+			_def_actions_label.text = "🕹️ Z-Vanish · 💥 Desvío · 🛡️ Guardia X"
+			_def_actions_label.modulate = Color(0.75, 1.0, 0.85)
 	else:
 		_status_label.text = ""
-		if _def_actions_label and is_instance_valid(_def_actions_label):
-			_def_actions_label.text = ""
 
 
 func _refresh_card_slots_visuals() -> void:

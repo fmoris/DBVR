@@ -1,6 +1,9 @@
 class_name HybridCombatController
 extends Node
 
+const XRInputUtil = preload("res://scripts/xr_input_util.gd")
+const StartupChangelogModalScript = preload("res://scripts/StartupChangelogModal.gd")
+
 ## HybridCombatController: Sistema híbrido de combate con mandos Meta Quest 3.
 ## Combina las poses corporales y cinemáticas del anime con la fiabilidad de los mandos físicos (6DoF + Grip + Trigger).
 ## Si los mandos están inactivos, cede automáticamente el control a GesturePhaseTree (Hand Tracking puro).
@@ -20,6 +23,7 @@ var desktop_sim: Node = null
 # Estado de conectividad
 var controllers_active: bool = false
 var last_reported_mode: bool = false
+var _startup_changelog_spawned: bool = false
 
 # --- Estados de Combate Híbrido ---
 
@@ -132,6 +136,8 @@ const MAX_VERTICAL_HEIGHT: float = 9.0 # Límite superior de vuelo en metros
 const MELEE_APPROACH_RANGE: float = 9.0
 const MELEE_DECAY_RANGE: float = 10.5
 var melee_approach_progress: float = 0.0
+var _approach_haptic_80_sent: bool = false
+var _approach_full_hold: float = -1.0
 var step_cooldown: float = 0.0
 var vertical_step_cooldown: float = 0.0
 var right_stick_flicked: bool = false
@@ -219,6 +225,10 @@ func _find_xr_nodes() -> void:
 			var opp = get_tree().current_scene.find_child("EnemyCharacterInstance", true, false)
 			var ply = gesture_tree._get_player_instance() if gesture_tree else null
 			ki_lockon_system.setup(camera, ply, opp, left_controller, right_controller)
+
+		if not _startup_changelog_spawned and camera and get_tree():
+			_startup_changelog_spawned = true
+			StartupChangelogModalScript.spawn_if_needed(get_tree(), camera, left_controller, right_controller)
 
 
 func _process(delta: float) -> void:
@@ -438,18 +448,24 @@ func _is_exclusive_combat_sequence_active(player: Node) -> bool:
 
 func _process_melee_approach_bar(delta: float, player: Node) -> void:
 	if not player or not is_instance_valid(player) or bool(player.get("is_match_over")):
+		_approach_full_hold = -1.0
+		_approach_haptic_80_sent = false
 		melee_approach_progress = maxf(melee_approach_progress - delta * 0.35, 0.0)
 		if player and is_instance_valid(player):
 			player.set("melee_approach_progress", melee_approach_progress)
 		return
 
 	if is_charging_ki or ki_prep_phase or current_super_state != SuperPowerState.IDLE or bool(player.get("is_in_followup_bullet_time")):
+		_approach_full_hold = -1.0
+		_approach_haptic_80_sent = false
 		melee_approach_progress = maxf(melee_approach_progress - delta * 0.25, 0.0)
 		player.set("melee_approach_progress", melee_approach_progress)
 		return
 
 	var opp: Node3D = player._get_opponent() if player.has_method("_get_opponent") else null
 	if not opp or not is_instance_valid(opp) or bool(opp.get("is_in_bullet_time")) or (opp.has_method("is_airborne_incapacitated") and opp.is_airborne_incapacitated()):
+		_approach_full_hold = -1.0
+		_approach_haptic_80_sent = false
 		melee_approach_progress = maxf(melee_approach_progress - delta * 0.25, 0.0)
 		player.set("melee_approach_progress", melee_approach_progress)
 		return
@@ -466,7 +482,24 @@ func _process_melee_approach_bar(delta: float, player: Node) -> void:
 		melee_approach_progress = maxf(melee_approach_progress - delta * 0.18, 0.0)
 
 	player.set("melee_approach_progress", melee_approach_progress)
-	if melee_approach_progress >= 1.0 and melee_cooldown <= 0.0:
+	if melee_approach_progress >= 0.80:
+		if not _approach_haptic_80_sent:
+			_approach_haptic_80_sent = true
+			_pulse_haptic(left_controller, 92.0, 0.24, 0.05)
+			_pulse_haptic(right_controller, 92.0, 0.24, 0.05)
+	elif melee_approach_progress < 0.72:
+		_approach_haptic_80_sent = false
+	if melee_approach_progress < 1.0:
+		_approach_full_hold = -1.0
+	elif melee_cooldown <= 0.0:
+		if _approach_full_hold < 0.0:
+			_approach_full_hold = 0.12
+		_approach_full_hold -= delta
+		if _approach_full_hold > 0.0:
+			player.set("melee_approach_progress", 1.0)
+			return
+		_approach_full_hold = -1.0
+		_approach_haptic_80_sent = false
 		melee_approach_progress = 0.0
 		player.set("melee_approach_progress", 0.0)
 		var bp_p: float = maxf(float(player.get("current_np")) if player.get("current_np") != null else 10000.0, 100.0)
@@ -537,8 +570,8 @@ func _update_body_space_metrics(player: Node) -> void:
 
 
 func _process_ki_recharge(delta: float) -> void:
-	var l_trig: bool = _ctrl_float(left_controller, &"trigger") > 0.45 or _ctrl_pressed(left_controller, &"trigger_click")
-	var r_trig: bool = _ctrl_float(right_controller, &"trigger") > 0.45 or _ctrl_pressed(right_controller, &"trigger_click")
+	var l_trig: bool = _ctrl_float(left_controller, &"trigger") > XRInputUtil.HYBRID_GUARD or _ctrl_pressed(left_controller, &"trigger_click")
+	var r_trig: bool = _ctrl_float(right_controller, &"trigger") > XRInputUtil.HYBRID_GUARD or _ctrl_pressed(right_controller, &"trigger_click")
 	var triggers_held: bool = l_trig and r_trig
 
 	# Si ambos gatillos están sostenidos y no hay super poder en curso
@@ -701,8 +734,8 @@ func _process_ki_blasts(delta: float) -> void:
 		right_is_charging = false
 		return
 
-	var l_trig: bool = _ctrl_float(left_controller, &"trigger") > 0.35 or _ctrl_pressed(left_controller, &"trigger_click")
-	var r_trig: bool = _ctrl_float(right_controller, &"trigger") > 0.35 or _ctrl_pressed(right_controller, &"trigger_click")
+	var l_trig: bool = _ctrl_float(left_controller, &"trigger") > XRInputUtil.HYBRID_BLAST_TRIGGER or _ctrl_pressed(left_controller, &"trigger_click")
+	var r_trig: bool = _ctrl_float(right_controller, &"trigger") > XRInputUtil.HYBRID_BLAST_TRIGGER or _ctrl_pressed(right_controller, &"trigger_click")
 
 	# Si ambos gatillos están presionados en pose de recarga (pecho/cintura sin palmas extendidas), ceder a Recarga de Ki;
 	# si las palmas están extendidas adelante, permitir fuego bimanual alternado/simultáneo fluido
@@ -712,8 +745,8 @@ func _process_ki_blasts(delta: float) -> void:
 		return
 
 	# Si ambos mandos tienen Grip presionado y no hay Ki Blast cargando, es Super Poder o Guardia
-	var l_grip: bool = _ctrl_float(left_controller, &"grip") > 0.50 or _ctrl_pressed(left_controller, &"grip_click")
-	var r_grip: bool = _ctrl_float(right_controller, &"grip") > 0.50 or _ctrl_pressed(right_controller, &"grip_click")
+	var l_grip: bool = _ctrl_float(left_controller, &"grip") > XRInputUtil.HYBRID_BLOCK_GRIP or _ctrl_pressed(left_controller, &"grip_click")
+	var r_grip: bool = _ctrl_float(right_controller, &"grip") > XRInputUtil.HYBRID_BLOCK_GRIP or _ctrl_pressed(right_controller, &"grip_click")
 	if l_grip and r_grip and not left_is_charging and not right_is_charging:
 		return
 
@@ -730,8 +763,8 @@ func _process_ki_blasts(delta: float) -> void:
 
 func _process_single_ki_blast(controller: XRController3D, hand_side: int, delta: float) -> void:
 	var trig_val = _ctrl_float(controller, &"trigger")
-	var trig_pressed = trig_val > 0.65 or _ctrl_pressed(controller, &"trigger_click")
-	var grip_pressed: bool = _ctrl_float(controller, &"grip") > 0.40 or _ctrl_pressed(controller, &"grip_click")
+	var trig_pressed = trig_val > XRInputUtil.HYBRID_SUPER_GATE or _ctrl_pressed(controller, &"trigger_click")
+	var grip_pressed: bool = _ctrl_float(controller, &"grip") > XRInputUtil.HYBRID_MELEE_FIST or _ctrl_pressed(controller, &"grip_click")
 	var is_left = (hand_side == 0)
 
 	# Si la mano cierra Grip (puño para Melee o Big Bang), NUNCA iniciar ni disparar Ki Blast accidentalmente
@@ -840,6 +873,7 @@ func _process_single_ki_blast(controller: XRController3D, hand_side: int, delta:
 				else:
 					gesture_tree.set("ki_blast_charge_time_right", held_time)
 				gesture_tree._trigger_action(action_name)
+			CombatActionBus.emit_action(CombatActionBus.KI_BLAST, {"hand": hand_side, "charged": is_charged})
 
 			var recoil_amp = 0.95 if is_charged else 0.60
 			var recoil_time = 0.18 if is_charged else 0.08
@@ -1169,6 +1203,31 @@ func _is_followup_intro_paused(player: Node) -> bool:
 	return false
 
 
+## True when this fighter or the opponent is inside a dome, follow-up, beam, or clash bullet-time.
+static func is_sequence_prompt_locked(fighter: Node3D = null) -> bool:
+	if _node_in_combat_sequence(fighter):
+		return true
+	if fighter != null and is_instance_valid(fighter) and fighter.has_method("_get_opponent"):
+		var opp: Variant = fighter._get_opponent()
+		if opp is Node3D and _node_in_combat_sequence(opp as Node3D):
+			return true
+	return false
+
+
+static func _node_in_combat_sequence(fighter: Node3D) -> bool:
+	if fighter == null or not is_instance_valid(fighter):
+		return false
+	if bool(fighter.get("is_in_bullet_time")) or bool(fighter.get("is_in_followup_bullet_time")) or bool(fighter.get("is_in_beam_sequence")) or bool(fighter.get("is_in_beam_clash")):
+		return true
+	var dome: Variant = fighter.get("active_target_dome")
+	if dome is Node and is_instance_valid(dome) and bool((dome as Node).get("is_active")):
+		return true
+	var fu: Variant = fighter.get("active_followup_controller")
+	if fu is Node and is_instance_valid(fu) and (fu as Node).is_inside_tree():
+		return true
+	return false
+
+
 func _is_followup_minigame_locked(player: Node) -> bool:
 	if _is_followup_intro_paused(player):
 		return true
@@ -1210,15 +1269,15 @@ func _process_super_powers(delta: float) -> void:
 		return
 
 	if must_release_super_buttons:
-		var l_g: bool = _ctrl_float(left_controller, &"grip") > 0.65 or _ctrl_pressed(left_controller, &"grip_click")
-		var r_g: bool = _ctrl_float(right_controller, &"grip") > 0.65 or _ctrl_pressed(right_controller, &"grip_click")
+		var l_g: bool = _ctrl_float(left_controller, &"grip") > XRInputUtil.HYBRID_SUPER_GATE or _ctrl_pressed(left_controller, &"grip_click")
+		var r_g: bool = _ctrl_float(right_controller, &"grip") > XRInputUtil.HYBRID_SUPER_GATE or _ctrl_pressed(right_controller, &"grip_click")
 		if not l_g and not r_g:
 			must_release_super_buttons = false
 		else:
 			return
 
-	var l_trig: bool = _ctrl_float(left_controller, &"trigger") > 0.65 or _ctrl_pressed(left_controller, &"trigger_click")
-	var r_trig: bool = _ctrl_float(right_controller, &"trigger") > 0.65 or _ctrl_pressed(right_controller, &"trigger_click")
+	var l_trig: bool = _ctrl_float(left_controller, &"trigger") > XRInputUtil.HYBRID_SUPER_GATE or _ctrl_pressed(left_controller, &"trigger_click")
+	var r_trig: bool = _ctrl_float(right_controller, &"trigger") > XRInputUtil.HYBRID_SUPER_GATE or _ctrl_pressed(right_controller, &"trigger_click")
 
 	# Si se está recargando Ki, cancelar o bloquear entrada; no cancelar CHARGING activo por rozar ambos gatillos
 	var block_super_entry: bool = is_charging_ki or (current_super_state == SuperPowerState.IDLE and (ki_prep_phase or (l_trig and r_trig)))
@@ -1229,8 +1288,8 @@ func _process_super_powers(delta: float) -> void:
 		candidate_hold_timer = 0.0
 		return
 
-	var l_grip: bool = _ctrl_float(left_controller, &"grip") > 0.65 or _ctrl_pressed(left_controller, &"grip_click")
-	var r_grip: bool = _ctrl_float(right_controller, &"grip") > 0.65 or _ctrl_pressed(right_controller, &"grip_click")
+	var l_grip: bool = _ctrl_float(left_controller, &"grip") > XRInputUtil.HYBRID_SUPER_GATE or _ctrl_pressed(left_controller, &"grip_click")
+	var r_grip: bool = _ctrl_float(right_controller, &"grip") > XRInputUtil.HYBRID_SUPER_GATE or _ctrl_pressed(right_controller, &"grip_click")
 
 	var l_local_x: float = l_torso_pos.x
 	var r_local_x: float = r_torso_pos.x
@@ -1328,6 +1387,7 @@ func _process_super_powers(delta: float) -> void:
 				current_super_state = SuperPowerState.CHARGING
 				super_power_type = target_tech
 				super_charge_timer = 0.0
+				CombatActionBus.emit_action(CombatActionBus.SUPER_START, {"tech": target_tech})
 				VoiceCombatManager.notify_super_charge_started(target_tech)
 				super_phase1_anchor_z = (l_local_z if l_grip else r_local_z) if target_tech == "big_bang" else avg_local_z
 				if player and player.has_method("start_charging_super"):
@@ -1380,23 +1440,6 @@ func _process_super_powers(delta: float) -> void:
 				_reset_super_state()
 				return
 
-		# Consumo continuo de Ki durante la carga (exento en seguimiento acelerado)
-		if player and is_instance_valid(player) and not in_followup:
-			var drain_rate: float = KiEconomyConfig.get_default().super_charge_drain_per_sec
-
-			if player.current_ki > 0.0:
-				player.consume_ki(drain_rate * eff_dt)
-			else:
-				# ¡SOBRE-ESFUERZO VITAL DURANTE LA CARGA!
-				var vital_drain: float = 350.0 * eff_dt
-				player.current_np = max(1.0, player.current_np - vital_drain)
-				player._notify_stats()
-				_pulse_haptic(left_controller, 160.0, 0.85, eff_dt)
-				_pulse_haptic(right_controller, 160.0, 0.85, eff_dt)
-				if int(super_charge_timer * 10) % 4 == 0:
-					if gesture_tree and gesture_tree.has_signal("phase_changed"):
-						gesture_tree.emit_signal("phase_changed", "¡SOBRE-ESFUERZO VITAL! (QUEMANDO FUERZA VITAL)")
-
 		var super_spd_mult: float = player.get_dramatic_modifier("super_charge_speed_mult", 1.0) if (player and is_instance_valid(player) and player.has_method("get_dramatic_modifier")) else 1.0
 		super_spd_mult *= VoiceCombatManager.get_charge_speed_multiplier(super_power_type)
 		var opp_sup: Node = player._get_opponent() if (player and is_instance_valid(player) and player.has_method("_get_opponent")) else null
@@ -1417,7 +1460,25 @@ func _process_super_powers(delta: float) -> void:
 		if is_chain_fast_charge:
 			var cfg_fast: KiEconomyConfig = KiEconomyConfig.get_default()
 			super_spd_mult *= float(cfg_fast.followup_super_charge_mult) if cfg_fast.get("followup_super_charge_mult") != null else 2.4
-		super_charge_timer += charge_dt * super_spd_mult
+		var clock_step: float = charge_dt * super_spd_mult
+		super_charge_timer += clock_step
+		if player and is_instance_valid(player):
+			var drain_rate: float = KiEconomyConfig.get_default().super_charge_drain_per_sec
+			if player.current_ki > 0.0:
+				player.consume_ki(drain_rate * clock_step)
+			if player.current_ki <= 0.0:
+				var ready_cut: float = 1.8 * 0.55
+				if player.has_method("get_super_charge_full_sec"):
+					ready_cut = player.get_super_charge_full_sec(super_power_type) * 0.55
+				if super_charge_timer >= ready_cut:
+					_execute_super_fire(super_power_type)
+				else:
+					if gesture_tree:
+						gesture_tree._cancel_action("%s se apagó: sin Ki para seguir cargando" % super_power_type.capitalize())
+						gesture_tree._reset_to_idle()
+					super_cooldown = 0.20
+					_reset_super_state()
+				return
 		_pulse_haptic(left_controller, 110.0, clamp(0.25 + super_charge_timer * 0.35, 0.25, 0.95), eff_dt)
 		_pulse_haptic(right_controller, 110.0, clamp(0.25 + super_charge_timer * 0.35, 0.25, 0.95), eff_dt)
 
@@ -1456,14 +1517,12 @@ func _process_super_powers(delta: float) -> void:
 		else:
 			buttons_held = l_grip or r_grip
 
-		# Tiempo mínimo de carga ágil antes de habilitar disparo en Fase 2
-		var min_fire_time: float = 0.45
-		match super_power_type:
-			"galick_ho": min_fire_time = 0.45
-			"kamehameha": min_fire_time = 0.45
-			"big_bang": min_fire_time = 0.55
-			"final_flash": min_fire_time = 0.55
-			"genkidama": min_fire_time = 0.65
+		var full_charge: float = 1.8
+		if player and is_instance_valid(player) and player.has_method("get_super_charge_full_sec"):
+			full_charge = player.get_super_charge_full_sec(super_power_type)
+		var min_fire_time: float = full_charge * 0.55
+		if super_charge_timer > full_charge * 1.35:
+			super_charge_timer = full_charge * 1.35
 
 		if super_charge_timer < min_fire_time:
 			if super_power_type == "kamehameha" or super_power_type == "galick_ho":
@@ -1599,7 +1658,8 @@ func _execute_super_fire(tech_name: String) -> void:
 				super_cooldown = 0.25
 				return
 
-		player.set("last_super_charge_time", super_charge_timer)
+		var full_for_ratio: float = player.get_super_charge_full_sec(tech_name) if player.has_method("get_super_charge_full_sec") else 1.8
+		player.set("last_super_charge_time", clampf(super_charge_timer / maxf(full_for_ratio, 0.4), 0.55, 1.35))
 		var power_lookup = ""
 		match tech_name:
 			"galick_ho": power_lookup = "Galick Ho"
@@ -1784,7 +1844,12 @@ func _process_transformations() -> void:
 		return
 
 	# Botón A (mando derecho) o X (mando izquierdo): Avanzar transformación SECUENCIALMENTE
+	# Si hay fijación activa, el edge de ax lo consume el escaneo Saiyan (KiSenseAndLockOn).
 	if just_pressed_ax:
+		if ki_lockon_system and is_instance_valid(ki_lockon_system) and bool(ki_lockon_system.get("is_target_locked")):
+			return
+		if ki_lockon_system and is_instance_valid(ki_lockon_system) and ki_lockon_system.has_method("did_consume_ax_for_scan_this_frame") and bool(ki_lockon_system.call("did_consume_ax_for_scan_this_frame")):
+			return
 		var current_trans = player.get("current_transformation")
 		var total_forms = player.character_data.transformations.size()
 		if total_forms > 0:
@@ -1848,10 +1913,10 @@ func _process_transformations() -> void:
 			return
 
 	# Gesto Canónico de Transformación en VR (Puños a la cintura durante 1.2s)
-	var l_trig = _ctrl_float(left_controller, &"trigger") > 0.45 or _ctrl_pressed(left_controller, &"trigger_click") if left_controller else false
-	var r_trig = _ctrl_float(right_controller, &"trigger") > 0.45 or _ctrl_pressed(right_controller, &"trigger_click") if right_controller else false
-	var l_grip = _ctrl_float(left_controller, &"grip") > 0.45 or _ctrl_pressed(left_controller, &"grip_click") if left_controller else false
-	var r_grip = _ctrl_float(right_controller, &"grip") > 0.45 or _ctrl_pressed(right_controller, &"grip_click") if right_controller else false
+	var l_trig = _ctrl_float(left_controller, &"trigger") > XRInputUtil.HYBRID_GUARD or _ctrl_pressed(left_controller, &"trigger_click") if left_controller else false
+	var r_trig = _ctrl_float(right_controller, &"trigger") > XRInputUtil.HYBRID_GUARD or _ctrl_pressed(right_controller, &"trigger_click") if right_controller else false
+	var l_grip = _ctrl_float(left_controller, &"grip") > XRInputUtil.HYBRID_GUARD or _ctrl_pressed(left_controller, &"grip_click") if left_controller else false
+	var r_grip = _ctrl_float(right_controller, &"grip") > XRInputUtil.HYBRID_GUARD or _ctrl_pressed(right_controller, &"grip_click") if right_controller else false
 
 	if l_trig and r_trig and l_grip and r_grip and camera and left_controller and right_controller:
 		var is_at_waist = (l_cam_rel_y < -0.22) and (r_cam_rel_y < -0.22)
@@ -1919,13 +1984,13 @@ func _process_melee_punches() -> void:
 		right_punch_cocked = false
 		return
 
-	var l_grip: bool = _ctrl_float(left_controller, &"grip") > 0.40 or _ctrl_pressed(left_controller, &"grip_click")
-	var l_trig: bool = _ctrl_float(left_controller, &"trigger") > 0.40 or _ctrl_pressed(left_controller, &"trigger_click")
+	var l_grip: bool = _ctrl_float(left_controller, &"grip") > XRInputUtil.HYBRID_MELEE_FIST or _ctrl_pressed(left_controller, &"grip_click")
+	var l_trig: bool = _ctrl_float(left_controller, &"trigger") > XRInputUtil.HYBRID_MELEE_FIST or _ctrl_pressed(left_controller, &"trigger_click")
 	# REQUISITO CANÓNICO: Puño cerrado simulado con Grab + Gatillo (ambos botones presionados)
 	var l_fist: bool = l_grip and l_trig
 
-	var r_grip: bool = _ctrl_float(right_controller, &"grip") > 0.40 or _ctrl_pressed(right_controller, &"grip_click")
-	var r_trig: bool = _ctrl_float(right_controller, &"trigger") > 0.40 or _ctrl_pressed(right_controller, &"trigger_click")
+	var r_grip: bool = _ctrl_float(right_controller, &"grip") > XRInputUtil.HYBRID_MELEE_FIST or _ctrl_pressed(right_controller, &"grip_click")
+	var r_trig: bool = _ctrl_float(right_controller, &"trigger") > XRInputUtil.HYBRID_MELEE_FIST or _ctrl_pressed(right_controller, &"trigger_click")
 	# REQUISITO CANÓNICO: Puño cerrado simulado con Grab + Gatillo (ambos botones presionados)
 	var r_fist: bool = r_grip and r_trig
 
@@ -2059,6 +2124,7 @@ func _execute_melee_punch(controller: XRController3D) -> void:
 		gesture_tree._cleanup_ki_blast_charge_sphere(1)
 		gesture_tree._hide_aim_reticle()
 		gesture_tree._trigger_action("melee_attack")
+	CombatActionBus.emit_action(CombatActionBus.PUNCH, {"hand": "left" if controller == left_controller else "right"})
 	_pulse_haptic(controller, 180.0, 0.90, 0.18)
 
 
@@ -2072,6 +2138,7 @@ func _process_hud_toggle(delta: float) -> void:
 		menu_toggle_cooldown -= delta
 	elif _ctrl_pressed(left_controller, &"menu_button"):
 		menu_toggle_cooldown = 0.45
+		CombatActionBus.emit_action(CombatActionBus.MENU)
 		if not in_game_menu or not is_instance_valid(in_game_menu):
 			_find_xr_nodes()
 		if in_game_menu and is_instance_valid(in_game_menu):
@@ -2143,11 +2210,12 @@ func _process_grid_step_movement(delta: float) -> void:
 		step_cooldown = 0.16
 
 		# Shunkan Idō (Teletransportación táctica en Fase Libre): Grip sostenido (sin gatillo) + flick fuerte de stick
-		var l_g_tp: bool = left_controller != null and (_ctrl_float(left_controller, &"grip") > 0.55 or _ctrl_pressed(left_controller, &"grip_click")) and not (_ctrl_float(left_controller, &"trigger") > 0.45)
-		var r_g_tp: bool = right_controller != null and (_ctrl_float(right_controller, &"grip") > 0.55 or _ctrl_pressed(right_controller, &"grip_click")) and not (_ctrl_float(right_controller, &"trigger") > 0.45)
+		var l_g_tp: bool = left_controller != null and (_ctrl_float(left_controller, &"grip") > 0.55 or _ctrl_pressed(left_controller, &"grip_click")) and not (_ctrl_float(left_controller, &"trigger") > XRInputUtil.HYBRID_GUARD)
+		var r_g_tp: bool = right_controller != null and (_ctrl_float(right_controller, &"grip") > 0.55 or _ctrl_pressed(right_controller, &"grip_click")) and not (_ctrl_float(right_controller, &"trigger") > XRInputUtil.HYBRID_GUARD)
 		if (l_g_tp or r_g_tp) and stick_len >= 0.60 and player and player.has_method("execute_shunkan_ido_flank"):
 			if player.execute_shunkan_ido_flank():
 				step_cooldown = 0.45
+				CombatActionBus.emit_action(CombatActionBus.TELEPORT)
 				_pulse_haptic(left_controller, 180.0, 0.85, 0.14)
 				_pulse_haptic(right_controller, 180.0, 0.85, 0.14)
 				return
@@ -2431,10 +2499,10 @@ func _process_determination(delta: float) -> void:
 				dd.update_determination_vfx(player, 0.0, false)
 		return
 
-	var l_grip: bool = _ctrl_float(left_controller, &"grip") > 0.45 or _ctrl_pressed(left_controller, &"grip_click")
-	var r_grip: bool = _ctrl_float(right_controller, &"grip") > 0.45 or _ctrl_pressed(right_controller, &"grip_click")
-	var l_trig: bool = _ctrl_float(left_controller, &"trigger") > 0.45 or _ctrl_pressed(left_controller, &"trigger_click")
-	var r_trig: bool = _ctrl_float(right_controller, &"trigger") > 0.45 or _ctrl_pressed(right_controller, &"trigger_click")
+	var l_grip: bool = _ctrl_float(left_controller, &"grip") > XRInputUtil.HYBRID_GUARD or _ctrl_pressed(left_controller, &"grip_click")
+	var r_grip: bool = _ctrl_float(right_controller, &"grip") > XRInputUtil.HYBRID_GUARD or _ctrl_pressed(right_controller, &"grip_click")
+	var l_trig: bool = _ctrl_float(left_controller, &"trigger") > XRInputUtil.HYBRID_GUARD or _ctrl_pressed(left_controller, &"trigger_click")
+	var r_trig: bool = _ctrl_float(right_controller, &"trigger") > XRInputUtil.HYBRID_GUARD or _ctrl_pressed(right_controller, &"trigger_click")
 	var pose_ok: bool = pose_chest_guard and l_grip and r_grip and not l_trig and not r_trig
 
 	if pose_ok:
@@ -2448,6 +2516,7 @@ func _process_determination(delta: float) -> void:
 		if determination_timer >= 2.8:
 			is_charging_determination = false
 			determination_timer = 0.0
+			CombatActionBus.emit_action(CombatActionBus.DETERMINATION)
 			if player.has_method("complete_moment_of_determination"):
 				player.complete_moment_of_determination()
 	elif is_charging_determination:
@@ -2468,10 +2537,10 @@ func _process_guard() -> void:
 		_set_player_blocking(false)
 		return
 
-	var l_grip: bool = _ctrl_float(left_controller, &"grip") > 0.45 or _ctrl_pressed(left_controller, &"grip_click")
-	var r_grip: bool = _ctrl_float(right_controller, &"grip") > 0.45 or _ctrl_pressed(right_controller, &"grip_click")
-	var l_trig: bool = _ctrl_float(left_controller, &"trigger") > 0.45 or _ctrl_pressed(left_controller, &"trigger_click")
-	var r_trig: bool = _ctrl_float(right_controller, &"trigger") > 0.45 or _ctrl_pressed(right_controller, &"trigger_click")
+	var l_grip: bool = _ctrl_float(left_controller, &"grip") > XRInputUtil.HYBRID_GUARD or _ctrl_pressed(left_controller, &"grip_click")
+	var r_grip: bool = _ctrl_float(right_controller, &"grip") > XRInputUtil.HYBRID_GUARD or _ctrl_pressed(right_controller, &"grip_click")
+	var l_trig: bool = _ctrl_float(left_controller, &"trigger") > XRInputUtil.HYBRID_GUARD or _ctrl_pressed(left_controller, &"trigger_click")
+	var r_trig: bool = _ctrl_float(right_controller, &"trigger") > XRInputUtil.HYBRID_GUARD or _ctrl_pressed(right_controller, &"trigger_click")
 
 	# Onda Expansiva para cortar cadena enemiga (B/Y solo tras estabilizarse o en defensa activa)
 	var by_burst: bool = _ctrl_pressed(left_controller, &"by_button") or _ctrl_pressed(right_controller, &"by_button")
@@ -2498,6 +2567,7 @@ func _set_player_blocking(blocking: bool) -> void:
 	if player and player.get("is_blocking") != blocking:
 		player.set("is_blocking", blocking)
 		if blocking:
+			CombatActionBus.emit_action(CombatActionBus.GUARD)
 			if gesture_tree and gesture_tree.has_signal("gesture_logged"):
 				gesture_tree.emit_signal("gesture_logged", "[GUARDIA CRUZADA] Postura defensiva activa (-85% daño a BP).", "info")
 
@@ -2564,24 +2634,12 @@ func _pulse_haptic(controller: XRController3D, freq: float, amp: float, duration
 
 
 func _ctrl_pressed(ctrl: XRController3D, action: StringName) -> bool:
-	if not ctrl:
-		return false
-	if desktop_sim and desktop_sim.get("sim_active"):
-		return desktop_sim.call("get_button_pressed", ctrl == left_controller, action)
-	return ctrl.is_button_pressed(action)
+	return XRInputUtil.button_pressed(ctrl, action, desktop_sim, left_controller)
 
 
 func _ctrl_float(ctrl: XRController3D, action: StringName) -> float:
-	if not ctrl:
-		return 0.0
-	if desktop_sim and desktop_sim.get("sim_active"):
-		return desktop_sim.call("get_float", ctrl == left_controller, action)
-	return ctrl.get_float(action)
+	return XRInputUtil.axis_float(ctrl, action, desktop_sim, left_controller)
 
 
 func _ctrl_vec2(ctrl: XRController3D, action: StringName) -> Vector2:
-	if not ctrl:
-		return Vector2.ZERO
-	if desktop_sim and desktop_sim.get("sim_active"):
-		return desktop_sim.call("get_vector2", ctrl == left_controller, action)
-	return ctrl.get_vector2(action)
+	return XRInputUtil.axis_vec2(ctrl, action, desktop_sim, left_controller)

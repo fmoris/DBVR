@@ -18,6 +18,10 @@ var color_def: Color = Color(0.9, 0.2, 1.0)
 # Balance dinámico del choque: 0.0 (Gana atacante), 0.5 (Centro exacto), 1.0 (Gana defensor)
 var clash_ratio: float = 0.5
 var clash_timer: float = 0.0
+var atk_beam_damage: float = 1800.0
+var def_beam_damage: float = 1800.0
+var _atk_empty_time: float = 0.0
+var _def_empty_time: float = 0.0
 var clash_duration: float = 3.5
 var is_active: bool = false
 
@@ -48,6 +52,29 @@ var prev_l_grip: bool = false
 var prev_r_grip: bool = false
 var _prev_l_hand_pos: Vector3 = Vector3.ZERO
 var _prev_r_hand_pos: Vector3 = Vector3.ZERO
+var _cached_desktop_sim: Node = null
+var _cached_left_ctrl: XRController3D = null
+
+
+func _refresh_input_cache(origin: Node) -> void:
+	_cached_desktop_sim = null
+	_cached_left_ctrl = null
+	if origin == null or not is_instance_valid(origin):
+		return
+	_cached_left_ctrl = origin.get_node_or_null("LeftHand") as XRController3D
+	_cached_desktop_sim = origin.get_node_or_null("DesktopXRSimulator")
+
+
+func _ctrl_pressed(ctrl: XRController3D, action: StringName) -> bool:
+	return XRInputUtil.button_pressed(ctrl, action, _cached_desktop_sim, _cached_left_ctrl)
+
+
+func _ctrl_float(ctrl: XRController3D, action: StringName) -> float:
+	return XRInputUtil.axis_float(ctrl, action, _cached_desktop_sim, _cached_left_ctrl)
+
+
+func _ctrl_vec2(ctrl: XRController3D, action: StringName) -> Vector2:
+	return XRInputUtil.axis_vec2(ctrl, action, _cached_desktop_sim, _cached_left_ctrl)
 var _prev_l_vel: Vector3 = Vector3.ZERO
 var _prev_r_vel: Vector3 = Vector3.ZERO
 var _hand_track_init: bool = false
@@ -63,6 +90,14 @@ var _last_clash_card_key: String = ""
 
 const KiBeamShader = preload("res://shaders/ki_beam.gdshader")
 const ShockwaveShader = preload("res://shaders/shockwave.gdshader")
+
+
+func _clash_bonus_for(fighter: Node3D, tech_name: String) -> float:
+	if fighter and is_instance_valid(fighter) and fighter.has_method("get_power_by_name"):
+		var pdata: PowerData = fighter.get_power_by_name(tech_name)
+		if pdata and pdata.get("beam_clash_bonus") != null:
+			return maxf(float(pdata.beam_clash_bonus), 0.5)
+	return 1.0
 
 
 func setup(
@@ -90,10 +125,14 @@ func setup(
 	# Ventaja inicial calculada con BP + carga + potencia de cada Super Poder
 	var bp_atk: float = maxf(float(attacker.get("current_np")) if (attacker and attacker.get("current_np") != null) else 10000.0, 100.0)
 	var bp_def: float = maxf(float(defender.get("current_np")) if (defender and defender.get("current_np") != null) else 10000.0, 100.0)
-	var power_atk: float = bp_atk * (1.0 + clampf(p_atk_charge, 0.2, 3.0) * 0.25) * clampf(p_atk_damage / 1800.0, 0.7, 2.5)
-	var power_def: float = bp_def * (1.0 + clampf(p_def_charge, 0.2, 3.0) * 0.25) * clampf(p_def_damage / 1800.0, 0.7, 2.5)
-	var advantage: float = clampf((power_def - power_atk) / maxf(power_atk + power_def, 1.0), -0.25, 0.25)
-	clash_ratio = 0.5 + advantage
+	var atk_bonus: float = _clash_bonus_for(attacker, p_tech_atk)
+	var def_bonus: float = _clash_bonus_for(defender, p_tech_def)
+	var power_atk: float = bp_atk * (1.0 + clampf(p_atk_charge, 0.2, 3.0) * 0.25) * clampf(p_atk_damage / 1800.0, 0.7, 2.5) * atk_bonus
+	var power_def: float = bp_def * (1.0 + clampf(p_def_charge, 0.2, 3.0) * 0.25) * clampf(p_def_damage / 1800.0, 0.7, 2.5) * def_bonus
+	var advantage: float = clampf((power_def - power_atk) / maxf(power_atk + power_def, 1.0), -0.45, 0.45)
+	clash_ratio = clampf(0.5 + advantage, 0.08, 0.92)
+	atk_beam_damage = p_atk_damage
+	def_beam_damage = p_def_damage
 	is_active = true
 	if attacker and is_instance_valid(attacker) and attacker.has_method("set"):
 		attacker.set("is_in_beam_clash", true)
@@ -141,13 +180,8 @@ func _process(delta: float) -> void:
 	# 4. Pulsos hápticos continuos a los mandos del jugador
 	_apply_continuous_clash_haptics()
 
-	# 5. Evaluar colapso por Ki == 0, desistimiento, tiempo expirado o impacto físico (0.0 / 1.0)
+	clash_ratio = clampf(clash_ratio, 0.02, 0.98)
 	_apply_exhaustion_or_timeout_surge(real_delta)
-
-	if clash_ratio <= 0.0:
-		_resolve_clash(attacker, defender, tech_atk)
-	elif clash_ratio >= 1.0:
-		_resolve_clash(defender, attacker, tech_def)
 
 
 func _process_player_inputs(real_delta: float) -> void:
@@ -159,18 +193,21 @@ func _process_player_inputs(real_delta: float) -> void:
 	if not origin:
 		return
 
+	_refresh_input_cache(origin)
 	var cam = origin.get_node_or_null("XRCamera3D") as Camera3D
 	var l_ctrl = origin.get_node_or_null("LeftHand") as XRController3D
 	var r_ctrl = origin.get_node_or_null("RightHand") as XRController3D
+	var sim_active: bool = _cached_desktop_sim != null and is_instance_valid(_cached_desktop_sim) and bool(_cached_desktop_sim.get("sim_active"))
 
-	var l_trig = l_ctrl.get_float("trigger") > 0.60 or l_ctrl.is_button_pressed("trigger_click") if l_ctrl else false
-	var r_trig = r_ctrl.get_float("trigger") > 0.60 or r_ctrl.is_button_pressed("trigger_click") if r_ctrl else false
-	var l_grip = l_ctrl.get_float("grip") > 0.50 or l_ctrl.is_button_pressed("grip_click") if l_ctrl else false
-	var r_grip = r_ctrl.get_float("grip") > 0.50 or r_ctrl.is_button_pressed("grip_click") if r_ctrl else false
+	var l_trig = _ctrl_float(l_ctrl, &"trigger") > 0.60 or _ctrl_pressed(l_ctrl, &"trigger_click") if l_ctrl else false
+	var r_trig = _ctrl_float(r_ctrl, &"trigger") > 0.60 or _ctrl_pressed(r_ctrl, &"trigger_click") if r_ctrl else false
+	var l_grip = _ctrl_float(l_ctrl, &"grip") > 0.50 or _ctrl_pressed(l_ctrl, &"grip_click") if l_ctrl else false
+	var r_grip = _ctrl_float(r_ctrl, &"grip") > 0.50 or _ctrl_pressed(r_ctrl, &"grip_click") if r_ctrl else false
 
 	# 1. Mantener postura de Fase 2 (Grips sostenidos + manos proyectadas al frente)
 	var hands_extended: bool = true
-	if cam and l_ctrl and r_ctrl and l_ctrl.get_is_active() and r_ctrl.get_is_active():
+	var ctrls_live: bool = l_ctrl != null and r_ctrl != null and (sim_active or (l_ctrl.get_is_active() and r_ctrl.get_is_active()))
+	if cam and ctrls_live:
 		var cam_fwd: Vector3 = -cam.global_transform.basis.z.normalized()
 		var l_z: float = (l_ctrl.global_position - cam.global_position).dot(cam_fwd)
 		var r_z: float = (r_ctrl.global_position - cam.global_position).dot(cam_fwd)
@@ -270,16 +307,22 @@ func _apply_exhaustion_or_timeout_surge(real_delta: float) -> void:
 
 	var atk_collapsed: bool = (atk_ki <= 0.0) or (atk_is_player and _player_desist_timer >= 0.40)
 	var def_collapsed: bool = (def_ki <= 0.0) or (def_is_player and _player_desist_timer >= 0.40)
+	_atk_empty_time = _atk_empty_time + real_delta if atk_collapsed else 0.0
+	_def_empty_time = _def_empty_time + real_delta if def_collapsed else 0.0
 
 	if atk_collapsed and not def_collapsed:
-		clash_ratio = minf(clash_ratio + 1.65 * real_delta, 1.0)
+		clash_ratio = minf(clash_ratio + 0.35 * real_delta, 0.98)
+		if _atk_empty_time >= 0.45:
+			_resolve_clash(defender, attacker, tech_def)
 	elif def_collapsed and not atk_collapsed:
-		clash_ratio = maxf(clash_ratio - 1.65 * real_delta, 0.0)
+		clash_ratio = maxf(clash_ratio - 0.35 * real_delta, 0.02)
+		if _def_empty_time >= 0.45:
+			_resolve_clash(attacker, defender, tech_atk)
 	elif clash_timer >= clash_duration:
 		if clash_ratio < 0.5:
-			clash_ratio = maxf(clash_ratio - 1.90 * real_delta, 0.0)
+			_resolve_clash(attacker, defender, tech_atk)
 		else:
-			clash_ratio = minf(clash_ratio + 1.90 * real_delta, 1.0)
+			_resolve_clash(defender, attacker, tech_def)
 
 
 func _process_ai_resistance(real_delta: float) -> void:
@@ -460,9 +503,9 @@ func _resolve_clash(winner: Node3D, loser: Node3D, winning_tech: String) -> void
 	])
 
 	# Daño masivo de impacto directo para el perdedor (2200 NP base) + lanzamiento único con Air Brake
-	var clash_damage: float = 2200.0
+	var clash_damage: float = atk_beam_damage if winner == attacker else def_beam_damage
 	if winner and winner.get("is_in_zenkai_state"):
-		clash_damage *= 1.65
+		clash_damage *= 1.5
 
 	var was_winner_zenkai: bool = bool(winner and is_instance_valid(winner) and winner.get("is_in_zenkai_state"))
 	var dir_to_loser: Vector3 = (loser.global_position - winner.global_position).normalized() if (winner and loser) else Vector3.BACK
@@ -496,9 +539,9 @@ func _resolve_clash(winner: Node3D, loser: Node3D, winning_tech: String) -> void
 	# Recompensas de Ki y BP al vencedor
 	if winner and is_instance_valid(winner):
 		if winner.has_method("recharge_ki"):
-			winner.recharge_ki(45.0)
+			winner.recharge_ki(float(KiEconomyConfig.get_default().super_clash_win_ki))
 		if winner.has_method("increase_np"):
-			winner.increase_np(600.0)
+			winner.increase_np(clash_damage * 0.65)
 		if was_winner_zenkai and winner.has_method("trigger_zenkai_match_finish"):
 			winner.trigger_zenkai_match_finish(winner, loser, winning_tech)
 		elif (bool(winner.get("is_in_furia")) or clash_timer >= 2.8) and winner.has_method("trigger_comeback_zenkai"):

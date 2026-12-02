@@ -23,7 +23,9 @@ Mantener el motor gestual biométrico libre de botones (Trie-State-Machine GSS v
 - Rutas OpenXR canónicas: `/user/hand_tracker/left` y `/user/hand_tracker/right`.
 - Estaturas canónicas 1:1 en metros (Goku 1.75m, Vegeta 1.64m).
 - Todo arranque headless debe funcionar con `--xr-mode off` sin colgarse.
+- PC Play/Test: sin OpenXR se arranca `DesktopXRSimulator`; lecturas de input XR de combate pasan por `XRInputUtil` (nunca APIs crudas del mando).
 - **Visión 1ra persona anti-clipping (`character_instance.gd`):** nunca adelantar `XRCamera3D`; desplazar `body_mesh_instance` hacia atrás `FP_TORSO_BACK_OFFSET = 0.20m` (más hasta `+0.06m` extra al mirar abajo), clamar altura vertical a `minf(floor_y, cam_world.y - (_fp_neck_rest_height + 0.14))` y ocultar cabeza/pelo/rostro mediante `_configure_first_person_head_hiding()` (incluyendo `"HEAD"` en mayúsculas tras transformaciones en `_swap_body_mesh_for_path()`).
+- **Escaneo Saiyan (`ki_sense_and_lockon.gd`):** pointer periférico solo distancia/dirección (sin BP/KI). Con fijación + edge `ax_button` → `present_power_scan()` / `power_scan_presented`. Sin fijación + X → ping de flecha. Con lock, ese edge **no** debe transformar (Hybrid lo salta).
 
 ## Gate de Verificación
 ```powershell

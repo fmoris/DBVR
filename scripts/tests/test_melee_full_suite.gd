@@ -163,7 +163,7 @@ func _process(_delta: float) -> bool:
 	dome.set("_declared_full_combo", true)
 	dome.set("_last_lore_event_type", 2)
 	dome.call("evaluate_round_outcome")
-	assert(absf(float(p_mock.get("current_ki")) - (ki_pre_mom + float(cfg.get("melee_dome_complete_ki_bonus")))) < 0.01, "Momentum +18 Ki must trigger in evaluate_round_outcome on full clean combo")
+	assert(absf(float(p_mock.get("current_ki")) - (ki_pre_mom + float(cfg.get("melee_dome_complete_ki_bonus")))) < 0.01, "Momentum Ki bonus must trigger in evaluate_round_outcome on full clean combo")
 
 	# 6. Fase 3 checks: cancel cost on fresh active dome, Goku vs Vegeta Z-Vanish, Furia x2 defensive Ki, launch vectors, block_hit floor, Zenkai 0.30/0.40
 	var dome2: Node3D = dome_s.new() as Node3D
@@ -178,10 +178,15 @@ func _process(_delta: float) -> bool:
 	var dome3: Node3D = dome_s.new() as Node3D
 	root.add_child(dome3)
 	dome3.call("setup", p_mock, ai_mock, -1.0, 4)
+	# _get_vanish_cost_and_label reusa buffer zero-alloc: leer cost/label inmediatamente por llamada.
 	var zv_goku: Dictionary = dome3.call("_get_vanish_cost_and_label", p_mock)
+	var zv_goku_cost: float = float(zv_goku["cost"])
+	var zv_goku_label: String = String(zv_goku["label"])
 	var zv_veg: Dictionary = dome3.call("_get_vanish_cost_and_label", ai_mock)
-	assert(absf(float(zv_goku["cost"]) - 8.0) < 0.01 and "SHUNKAN" in String(zv_goku["label"]), "Goku Shunkan Ido cost/label mismatch")
-	assert(absf(float(zv_veg["cost"]) - 10.0) < 0.01 and "ZANZOKEN" in String(zv_veg["label"]), "Vegeta Zanzoken cost/label mismatch")
+	var zv_veg_cost: float = float(zv_veg["cost"])
+	var zv_veg_label: String = String(zv_veg["label"])
+	assert(absf(zv_goku_cost - 8.0) < 0.01 and "SHUNKAN" in zv_goku_label, "Goku Shunkan Ido cost/label mismatch")
+	assert(absf(zv_veg_cost - 10.0) < 0.01 and "ZANZOKEN" in zv_veg_label, "Vegeta Zanzoken cost/label mismatch")
 
 	ai_mock.set("is_in_furia", true)
 	ai_mock.set("current_ki", 20.0)
@@ -411,19 +416,24 @@ func _process(_delta: float) -> bool:
 	assert(dome_s.evaluate_one_hand_defense_input(0.05, true, false, true, false, false, 0.01, 0.0, 0.2, false) == "WAIT_CHORD", "Gold Trigger only within chord grace must return WAIT_CHORD")
 	assert(dome_s.evaluate_one_hand_defense_input(0.05, true, true, false, false, true, 0.01, 0.0, 0.2, false) == "PARRY", "Gold G+T chord with just_guard_active must return PARRY")
 
-	# Live DEFENSE_RHYTHM check: close hands WITHOUT Grips + Trigger press in Red (> 0.30s) must set early_lockout = true
+	# Live DEFENSE_RHYTHM check: Trigger press in Red (> 0.30s) without Grips must set early_lockout = true
+	Engine.time_scale = 1.0
 	sim_node.set("sim_active", true)
 	sim_node.set("v_left_grip", 0.0)
 	sim_node.set("v_right_grip", 0.0)
 	sim_node.set("v_left_trigger", 0.0)
 	sim_node.set("v_right_trigger", 0.0)
-	l_ctrl.global_position = Vector3(-0.08, 1.4, -0.2)
-	r_ctrl.global_position = Vector3(0.08, 1.4, -0.2)
+	# Hands apart enough to avoid Guard-X / Kiai forming heuristics (<0.38 or >=0.65 with grips)
+	l_ctrl.global_position = Vector3(-0.22, 1.4, -0.2)
+	r_ctrl.global_position = Vector3(0.22, 1.4, -0.2)
 	dome3.set("_cached_desktop_sim", sim_node)
 	dome3.set("_cached_left_ctrl", l_ctrl)
 	dome3.set("_cached_right_ctrl", r_ctrl)
 	dome3.set("attacker", ai_mock)
 	dome3.set("defender", p_mock)
+	dome3.set("defender_is_defenseless", false)
+	dome3.set("is_active", true)
+	p_mock.set("is_defenseless_crash", false)
 	var live_def_hits: Array = dome3.get("hits") as Array
 	live_def_hits.clear()
 	live_def_hits.append({
@@ -444,6 +454,8 @@ func _process(_delta: float) -> bool:
 	})
 	dome3.call("start_defense_phase")
 	assert(not live_def_hits.is_empty(), "start_defense_phase must retain active defense notes")
+	# Sync prev_trig with trigger released, then edge-press in Red window
+	dome3.call("_process_defense_rhythm", 0.016)
 	live_def_hits[0]["time_offset"] = float(dome3.get("defense_timer")) + 0.45
 	live_def_hits[0]["resolved"] = false
 	live_def_hits[0]["early_lockout"] = false
@@ -451,6 +463,7 @@ func _process(_delta: float) -> bool:
 	dome3.call("_process_defense_rhythm", 0.016)
 	assert(bool(live_def_hits[0].get("early_lockout", false)) == true, "Pressing Trigger in Red (>0.30s) with close hands and no Grips must trigger early_lockout")
 	sim_node.set("v_right_trigger", 0.0)
+	Engine.time_scale = 1.0
 
 	# 8.3 Diagonal launch angles (<= 32 deg pitch so finishers are always aimable)
 	var clamped_dn: Vector3 = char_s.clamp_launch_angle_diagonal(Vector3(0.0, -30.0, -2.0), 32.0, Vector3(0.0, 0.0, -1.0))
@@ -553,6 +566,17 @@ func _process(_delta: float) -> bool:
 	assert(absf(lore_s.compute_flurry_clash_ki_drain_rate(5.0, "Goku", true, "") - 3.5) < 0.01, "Goku in Furia must drain 3.5 Ki/s (-30%)")
 	assert(absf(lore_s.compute_flurry_clash_ki_drain_rate(5.0, "Goku", false, "Kaioken") - 3.5) < 0.01, "Goku in Kaioken must drain 3.5 Ki/s (-30%)")
 	assert(absf(lore_s.compute_flurry_clash_ki_drain_rate(5.0, "Vegeta", true, "") - 5.0) < 0.01, "Vegeta Furia keeps base Ki drain rate (gets push x1.15 instead)")
+	assert(lore_s.evaluate_lore_event_trigger({"trigger_source": "fist_clash", "atk_ki": 15.0, "def_ki": 20.0, "bp_ratio": 1.0}) == 0, "atk_ki below melee_flurry_min_ki must not open FIST_FLURRY_CLASH")
+	assert(lore_s.evaluate_lore_event_trigger({"trigger_source": "combo_mid", "atk_ki": 17.0, "hits_landed": 4, "max_hits": 4, "sonic_hits": 3}) == 0, "atk_ki below melee_sonic_burst_entry_ki must not open SONIC_Z_BURST")
+	assert(lore_s.evaluate_lore_event_trigger({"trigger_source": "combo_mid", "atk_ki": 18.0, "hits_landed": 4, "max_hits": 4, "sonic_hits": 3}) == 6, "atk_ki at melee_sonic_burst_entry_ki must open SONIC_Z_BURST")
+	var step_ai: float = float(lore_s.compute_fist_clash_step(0.50, 0, 1.0, 0.0, 2))
+	assert(absf(step_ai - 0.33) < 0.001, "Two AI punches must pull the clash bar by 0.17 at even BP")
+	var step_both: float = float(lore_s.compute_fist_clash_step(0.50, 2, 1.0, 0.0, 1))
+	assert(absf(step_both - 0.585) < 0.001, "Two player punches must outweigh one AI punch at even BP")
+	var step_passive: float = float(lore_s.compute_fist_clash_step(0.50, 0, 1.0, 1.0, 0))
+	assert(absf(step_passive - 0.4776) < 0.001, "Residual passive tug must remain when the AI is not punching")
+	var step_legacy: float = float(lore_s.compute_fist_clash_step(0.50, 1, 1.0, 0.0))
+	assert(absf(step_legacy - 0.585) < 0.001, "compute_fist_clash_step default ai_punches must stay 0")
 
 	Engine.time_scale = 0.1
 	p_mock.set("current_ki", 60.0)
@@ -1196,19 +1220,26 @@ func _process(_delta: float) -> bool:
 	var p_hex_m: StandardMaterial3D = dome.get("_player_hex_mat") as StandardMaterial3D
 	var e_hex_m: StandardMaterial3D = dome.get("_enemy_hex_mat") as StandardMaterial3D
 	assert(visor_anc != null and visor_anc.get_parent() == cam, "Visor anchor must be attached to player camera")
-	assert(flank_pips != null and flank_stamp != null and ki_bar_r != null, "Cine Anime HUD flanks and bottom Ki clash bar must exist")
-	assert(flank_pips.get_parent() == visor_anc and flank_stamp.get_parent() == visor_anc and ki_bar_r.get_parent() == visor_anc, "Flanks and lower Ki bar must stay fixed to melee_visor_anchor inside at-a-glance FOV")
+	assert(flank_pips != null and flank_stamp != null and ki_bar_r != null, "Cine Anime HUD flanks and bottom Ki bar stubs must exist")
+	assert(flank_pips.get_parent() == visor_anc and flank_stamp.get_parent() == visor_anc and ki_bar_r.get_parent() == visor_anc, "Flanks and lower Ki bar must stay fixed to melee_visor_anchor")
+	assert(flank_pips.visible == false and flank_stamp.visible == false, "Side flank columns must stay hidden (remaining lives on circles)")
+	assert(ki_bar_r.visible == false, "Melee Ki/hex HUD must stay fully hidden for immersion")
 	assert(dome.get("action_card_anchor") == null, "Legacy giant bottom-left action_card_anchor must be disabled/removed")
 	assert(hdr_obi != null, "Transient info_obi mesh must exist")
-	assert(p_hex_m != null and p_hex_m.albedo_texture != null, "Player hex portrait material must bind a texture")
-	assert(e_hex_m != null and e_hex_m.albedo_texture != null, "Enemy hex portrait material must bind a texture")
+	assert(p_hex_m != null, "Player hex portrait material stub must exist")
+	assert(e_hex_m != null, "Enemy hex material stub must still exist (hidden)")
+	var e_hex_node: MeshInstance3D = ki_bar_r.find_child("EnemyHexPortrait", true, false) as MeshInstance3D
+	var e_ki_fill: MeshInstance3D = dome.get("_enemy_ki_fill") as MeshInstance3D
+	assert(e_hex_node != null and e_hex_node.visible == false, "Enemy melee hex portrait must stay hidden")
+	assert(e_ki_fill != null and e_ki_fill.visible == false, "Enemy melee Ki fill must stay hidden")
 
 	var lockon_s: GDScript = load("res://scripts/ki_sense_and_lockon.gd") as GDScript
 	var lockon_t: Node = lockon_s.new() as Node
 	root.add_child(lockon_t)
 	assert(lockon_t.get("_tex_target_normal") != null and lockon_t.get("_tex_target_fight") != null, "KiSenseAndLockOn must load Zenkai target_normal and target_fight textures")
+	assert(lockon_t.has_signal("power_scan_presented"), "KiSenseAndLockOn must expose power_scan_presented for Saiyan scan HUD")
 
-	# --- 16. Left-hand Holographic VRHUD + Dynamic Hex Portraits & Zenkai Styling ---
+	# --- 16. Fixed screen-space player VRHUD (CanvasLayer) + Dynamic Hex Portraits ---
 	var hud_scene: PackedScene = load("res://vr_hud.tscn") as PackedScene
 	assert(hud_scene != null, "vr_hud.tscn must load cleanly")
 	var hud_t: Node3D = hud_scene.instantiate() as Node3D
@@ -1225,12 +1256,16 @@ func _process(_delta: float) -> bool:
 	hud_t.call("refresh_for_character_swap")
 	var p_hex_r: TextureRect = hud_t.get("_player_hex_rect") as TextureRect
 	var e_hex_r: TextureRect = hud_t.get("_enemy_hex_rect") as TextureRect
+	var ki_ring: TextureProgressBar = hud_t.get("_ki_ring") as TextureProgressBar
 	var t_icons: Array = hud_t.get("_threshold_icons") as Array
-	var hud_vp: SubViewport = hud_t.get("sub_viewport") as SubViewport
+	var screen_layer: CanvasLayer = hud_t.get("_screen_hud_layer") as CanvasLayer
+	var hud_mesh_n: MeshInstance3D = hud_t.get("hud_mesh") as MeshInstance3D
 	assert(p_hex_r != null and p_hex_r.texture != null, "vr_hud must bind player hex portrait texture")
-	assert(e_hex_r != null and e_hex_r.texture != null, "vr_hud must bind enemy hex portrait texture")
+	assert(e_hex_r == null, "vr_hud must not show permanent enemy hex portrait")
+	assert(ki_ring != null, "vr_hud must create player Ki ring around hex portrait")
 	assert(t_icons.size() == 4, "vr_hud must create 4 Zenkai threshold badge icons")
-	assert(hud_vp != null and hud_vp.size == Vector2i(780, 480), "vr_hud SubViewport must be 780x480 for crisp square hex pixels")
+	assert(screen_layer != null, "vr_hud must mount player HUD on a CanvasLayer (fixed screen)")
+	assert(hud_mesh_n == null or hud_mesh_n.visible == false, "3D HUDMesh/arm HUD must stay hidden")
 	var first_tr: Resource = p_mock.character_data.transformations[0]
 	p_mock.set("current_transformation", first_tr)
 	hud_t.call("_refresh_hex_portraits")
@@ -1585,6 +1620,7 @@ func _process(_delta: float) -> bool:
 	assert(absf(float(dome17.get("attack_intro_pause_timer")) - 0.45) < 0.01, "Option 2 must initialize 0.45s attack intro pause when player attacks")
 	assert(cp_anchor.visible == true and String(cp_title.text) == "¡TE TOCA ATACAR!", "Attack start must display central prompt '¡TE TOCA ATACAR!' (got '%s')" % String(cp_title.text))
 	var t_before_pause: float = float(dome17.get("time_left"))
+	Engine.time_scale = 1.0
 	dome17.call("_process_attack_recording", 0.20)
 	assert(absf(float(dome17.get("time_left")) - t_before_pause) < 0.001, "time_left must NOT tick down during 0.45s attack intro pause")
 	assert(float(dome17.get("attack_intro_pause_timer")) > 0.20, "attack_intro_pause_timer must still be active at 0.20s")
@@ -1620,7 +1656,7 @@ func _process(_delta: float) -> bool:
 	assert(cp_anchor.visible == false, "Center prompt must auto-hide after real-time duration expires")
 	Engine.time_scale = 1.0
 
-	# Runtime Dome #22: Reverse Countdown Attack Counter (N -> 0) above target boxes + flanks
+	# Runtime Dome #22: Remaining hits countdown lives on zone circles; side flanks always hidden
 	assert(dome_s.compute_remaining_attack_hits(4, 0) == 4, "0 hits used -> 4 remaining")
 	assert(dome_s.compute_remaining_attack_hits(4, 1) == 3, "1 hit used -> 3 remaining")
 	assert(dome_s.compute_remaining_attack_hits(4, 3) == 1, "3 hits used -> 1 remaining")
@@ -1633,29 +1669,71 @@ func _process(_delta: float) -> bool:
 	ai_mock.set("current_ki", 60.0)
 	dome18.call("setup", p_mock, ai_mock, -1.0, 4)
 	var atk_cnt_lbl: Label3D = dome18.get("_attack_counter_label") as Label3D
-	var stamp_lbl18: Label3D = dome18.get("_flank_stamp_label") as Label3D
-	var pip_lbls18: Array = dome18.get("_pip_slot_labels")
-	assert(atk_cnt_lbl != null and atk_cnt_lbl.visible == true and atk_cnt_lbl.text == "4 GOLPES", "Attack counter must start visible at '4 GOLPES'")
-	assert(stamp_lbl18 != null and stamp_lbl18.text == "⚔️ RESTAN 4", "Flank stamp must show '⚔️ RESTAN 4'")
-	assert(pip_lbls18.size() >= 4 and (pip_lbls18[0] as Label3D).text == "●" and (pip_lbls18[3] as Label3D).text == "●", "All 4 attack pips must start lit")
+	var flank_pips18: Node3D = dome18.get("_flank_pips_root") as Node3D
+	var flank_stamp18: Node3D = dome18.get("_flank_stamp_root") as Node3D
+	assert(atk_cnt_lbl != null and atk_cnt_lbl.visible == false, "Attack counter banner must stay hidden (remaining is on circles)")
+	assert(flank_pips18 != null and flank_pips18.visible == false, "Left flank pips must stay hidden after setup")
+	assert(flank_stamp18 != null and flank_stamp18.visible == false, "Right flank stamp must stay hidden after setup")
 
 	dome18.set("current_attack_step", 1)
 	dome18.set("hits", [{ "zone_id": 0, "time_offset": 0.9 }])
 	dome18.call("_refresh_header_hud", false)
-	assert(atk_cnt_lbl.text == "3 RESTAN", "After 1st hit, counter must drop to '3 RESTAN'")
-	assert(stamp_lbl18.text == "⚔️ RESTAN 3 · [A/X]", "After 1st hit, flank stamp must drop to '⚔️ RESTAN 3 · [A/X]'")
-	assert((pip_lbls18[2] as Label3D).text == "●" and (pip_lbls18[3] as Label3D).text == "·", "3rd pip lit and 4th pip spent")
+	dome18.call("_update_sequential_target_highlights")
+	assert(atk_cnt_lbl.visible == false, "After 1st hit, attack counter banner must remain hidden")
+	assert(flank_pips18.visible == false and flank_stamp18.visible == false, "After 1st hit, both flank columns must remain hidden")
+	var z0_22: Dictionary = dome18.get("target_zones")[0]
+	assert((z0_22.get("step_label") as Label3D).text == "3", "After 1st hit on zone 0 with max=4, circle must show remaining '3'")
 
 	dome18.set("current_attack_step", 3)
 	dome18.call("_refresh_header_hud", false)
-	assert(atk_cnt_lbl.text == "1 ¡ULTIMO!", "With 1 hit left, counter must show '1 ¡ULTIMO!'")
-	assert((pip_lbls18[0] as Label3D).text == "●" and (pip_lbls18[1] as Label3D).text == "·", "Only 1st pip lit on last attack")
+	assert(atk_cnt_lbl.visible == false, "With 1 hit left, attack counter banner must stay hidden")
+	assert(flank_pips18.visible == false and flank_stamp18.visible == false, "With 1 hit left, both flank columns must remain hidden")
 
 	dome18.call("start_defense_phase")
 	assert(atk_cnt_lbl.visible == false, "Attack counter must hide in DEFENSE_RHYTHM")
+	assert(flank_pips18.visible == false and flank_stamp18.visible == false, "Flank columns must stay hidden in DEFENSE_RHYTHM")
+
+	# ========================================================================
+	# 19. P0 ESTABILIDAD: parry cobra Ki reserved + meta defenseless no sobrevive RECOVERED
+	# ========================================================================
+	var char_s19: GDScript = load("res://scripts/character_instance.gd") as GDScript
+	var rec_ok: Dictionary = char_s19.resolve_chase_dome_bonuses(true, false, true, true, 2, 1.25)
+	assert(int(rec_ok.get("bonus_hits", -1)) == 0 and absf(float(rec_ok.get("dmg_mult", 0.0)) - 1.0) < 0.01, "RECOVERED must strip chase +2 / 1.25x")
+	assert(bool(rec_ok.get("clear_meta", false)) == true and bool(rec_ok.get("defenseless", true)) == false, "RECOVERED must clear stale followup_melee_defenseless meta")
+	var live_ok: Dictionary = char_s19.resolve_chase_dome_bonuses(false, true, true, true, 2, 1.25)
+	assert(int(live_ok.get("bonus_hits", -1)) == 2 and bool(live_ok.get("defenseless", false)) == true, "Live UNRECOVERED must keep bonuses and OR stale meta")
+
+	var dome19: Node3D = dome_s.new()
+	root.add_child(dome19)
+	ai_mock.set("current_ki", 40.0)
+	p_mock.set("current_ki", 60.0)
+	dome19.call("setup", ai_mock, p_mock, -1.0, 3)
+	var n19_0: Dictionary = { "zone_id": 1, "ki_cost": 3.0, "ki_cost_paid": false, "resolved": false, "prewarn_sec": 0.9, "time_offset": 0.2, "is_charged": false, "is_charged_v3": false, "is_hammer": false }
+	var n19_1: Dictionary = { "zone_id": 0, "ki_cost": 7.0, "ki_cost_paid": false, "resolved": false, "prewarn_sec": 1.22, "time_offset": 1.1, "is_charged": true, "is_charged_v3": false, "is_hammer": false }
+	var n19_2: Dictionary = { "zone_id": 2, "ki_cost": 3.0, "ki_cost_paid": false, "resolved": false, "prewarn_sec": 0.9, "time_offset": 2.0, "is_charged": false, "is_charged_v3": false, "is_hammer": false }
+	dome19.set("hits", [n19_0, n19_1, n19_2])
+	dome19.set("attacker", ai_mock)
+	dome19.set("defender", p_mock)
+	dome19.set("_declared_ki_reserved", 13.0)
+	var parry_sig: Array[int] = [0]
+	dome19.connect("perfect_parry_triggered", func(_a: Node3D, _d: Node3D): parry_sig[0] += 1)
+	dome19.call("_resolve_perfect_parry", n19_0, dome19.get("target_zones")[1])
+	assert(bool(n19_0.get("ki_cost_paid", false)) and bool(n19_1.get("ki_cost_paid", false)) and bool(n19_2.get("ki_cost_paid", false)), "Perfect Parry must pay ALL unpaid declared note Ki")
+	assert(absf(float(ai_mock.get("current_ki")) - (40.0 - 13.0 - 10.0)) < 0.01, "Parry must debit full reserved combo Ki (-13) plus attacker parry drain (-10)")
+	assert(parry_sig[0] == 1, "Perfect Parry path must emit perfect_parry_triggered exactly once")
+	assert(float(dome19.get("_declared_ki_reserved")) < 0.01, "Parry must clear _declared_ki_reserved after settling unpaid notes")
+
+	# Non-parry turnover must NOT emit perfect_parry_triggered
+	var dome19b: Node3D = dome_s.new()
+	root.add_child(dome19b)
+	dome19b.call("setup", p_mock, ai_mock, -1.0, 3)
+	var parry_sig_b: Array[int] = [0]
+	dome19b.connect("perfect_parry_triggered", func(_a: Node3D, _d: Node3D): parry_sig_b[0] += 1)
+	dome19b.call("restart_as_attacker", false)
+	assert(parry_sig_b[0] == 0, "restart_as_attacker without from_perfect_parry must NOT emit perfect_parry_triggered")
 
 	# Teardown cleanly without leaving leaked nodes
-	for n in [mini, dome, dome2, dome3, dome4, dome5, dome6, dome7, dome8, dome9, dome10, dome11, dome12, dome13, dome14, dome15, dome16, dome17, dome18, fu_prompt, dd_test, lockon_t, hud_t, rig, ai_mock]:
+	for n in [mini, dome, dome2, dome3, dome4, dome5, dome6, dome7, dome8, dome9, dome10, dome11, dome12, dome13, dome14, dome15, dome16, dome17, dome18, dome19, dome19b, fu_prompt, dd_test, lockon_t, hud_t, rig, ai_mock]:
 		if is_instance_valid(n):
 			if n.get_parent():
 				n.get_parent().remove_child(n)
