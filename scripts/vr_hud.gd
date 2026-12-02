@@ -1,26 +1,24 @@
 @tool
 extends Node3D
 
-# --- Parámetros legacy (ya no se usa ancla 3D/brazo; HUD fijo de pantalla) ---
-@export var distance_from_camera: float = 1.06
-@export var horizontal_offset: float = -0.42
-@export var vertical_offset: float = -0.28
+# --- Ancla FOV (overlay en XRCamera3D; NO CanvasLayer — no se ve en HMD OpenXR) ---
+@export var distance_from_camera: float = 0.82
+@export var horizontal_offset: float = -0.20
+@export var vertical_offset: float = -0.18
 @export var tilt_angle_degrees: float = 8.0
-@export var yaw_angle_degrees: float = 12.0
+@export var yaw_angle_degrees: float = 8.0
 @export var enable_debug_tooltip: bool = false
 
 @onready var sub_viewport: SubViewport = $SubViewport
 @onready var hud_mesh: MeshInstance3D = $HUDMesh
 
-# --- Elementos de la Interfaz Canónica de Dragon Ball (Micro-HUD Jugador en pantalla) ---
+# --- Elementos de la Interfaz Canónica de Dragon Ball (Micro-HUD Jugador fijo al FOV) ---
 const ZENKAI_UI_DIR: String = "res://assets/ui_zenkai/"
 const HexPortraitUtil = preload("res://scripts/hex_portrait_util.gd")
-const HUD_VIEWPORT_SIZE := Vector2i(420, 420)
-const HUD_MESH_SIZE := Vector2(0.118, 0.118)
+const HUD_VIEWPORT_SIZE := Vector2i(420, 280)
+const HUD_MESH_SIZE := Vector2(0.255, 0.170)
 const POWER_SCAN_DURATION: float = 3.0
-const SCREEN_HUD_SIZE := Vector2(320, 200)
 var _ui_tex_cache: Dictionary = {}
-var _screen_hud_layer: CanvasLayer = null
 var _screen_hud_layout: Control = null
 
 var scouter_panel: Panel = null
@@ -143,18 +141,30 @@ var _last_enemy_hex_path: String = ""
 var _last_rival_form_text: String = ""
 
 func _ready() -> void:
-	# Apagar por completo el quad 3D / SubViewport (era el HUD de brazo/visor espacial)
-	if hud_mesh and is_instance_valid(hud_mesh):
-		hud_mesh.visible = false
-		hud_mesh.scale = Vector3.ZERO
-	if sub_viewport and is_instance_valid(sub_viewport):
-		sub_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	if not sub_viewport or not hud_mesh:
+		return
 
-	_setup_screen_hud_layer()
+	# Material overlay VR: sin depth test, prioridad alta (debajo de prompts 126+)
+	var mat := StandardMaterial3D.new()
+	mat.transparency = StandardMaterial3D.TRANSPARENCY_ALPHA
+	mat.shading_mode = StandardMaterial3D.SHADING_MODE_UNSHADED
+	mat.albedo_texture = sub_viewport.get_texture()
+	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	mat.no_depth_test = true
+	mat.render_priority = 110
+	hud_mesh.material_override = mat
+
+	sub_viewport.size = HUD_VIEWPORT_SIZE
+	sub_viewport.transparent_bg = true
+	sub_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	if hud_mesh.mesh is QuadMesh:
+		(hud_mesh.mesh as QuadMesh).size = HUD_MESH_SIZE
+
+	_ensure_viewport_hud_layout()
 	_build_dragon_ball_hud()
 
 	if not Engine.is_editor_hint():
-		call_deferred("_finalize_screen_hud")
+		call_deferred("_anchor_hud_to_camera")
 		if enable_debug_tooltip:
 			call_deferred("_setup_debug_tooltip")
 		call_deferred("_setup_moves_guide_hud")
@@ -204,52 +214,63 @@ func _exit_tree() -> void:
 	moves_guide_mesh = null
 
 
-func _setup_screen_hud_layer() -> void:
-	if _screen_hud_layer and is_instance_valid(_screen_hud_layer):
-		return
-	_screen_hud_layer = CanvasLayer.new()
-	_screen_hud_layer.name = "PlayerScreenHudLayer"
-	_screen_hud_layer.layer = 40
-	add_child(_screen_hud_layer)
-
-	var root := Control.new()
-	root.name = "ScreenHudRoot"
-	root.set_anchors_preset(Control.PRESET_FULL_RECT)
-	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_screen_hud_layer.add_child(root)
-
-	_screen_hud_layout = Control.new()
-	_screen_hud_layout.name = "HUDLayout"
-	_screen_hud_layout.anchor_left = 0.0
-	_screen_hud_layout.anchor_top = 1.0
-	_screen_hud_layout.anchor_right = 0.0
-	_screen_hud_layout.anchor_bottom = 1.0
-	_screen_hud_layout.offset_left = 18.0
-	_screen_hud_layout.offset_top = -SCREEN_HUD_SIZE.y - 18.0
-	_screen_hud_layout.offset_right = SCREEN_HUD_SIZE.x + 18.0
-	_screen_hud_layout.offset_bottom = -18.0
-	_screen_hud_layout.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	root.add_child(_screen_hud_layout)
+func _ensure_viewport_hud_layout() -> Control:
+	if sub_viewport == null or not is_instance_valid(sub_viewport):
+		return null
+	var layout: Control = sub_viewport.get_node_or_null("HUDLayout") as Control
+	if layout == null:
+		layout = Control.new()
+		layout.name = "HUDLayout"
+		layout.set_anchors_preset(Control.PRESET_FULL_RECT)
+		layout.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		sub_viewport.add_child(layout)
+	else:
+		layout.set_anchors_preset(Control.PRESET_FULL_RECT)
+		layout.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_screen_hud_layout = layout
+	return layout
 
 
 func _finalize_screen_hud() -> void:
-	is_wrist_mode = false
-	wrist_hud_scale = 0.0
-	_corner_hud_ready = true
-	# Nunca reparentar a cámara ni mostrar mesh 3D (rompe inmersión / se pega al brazo)
-	if hud_mesh and is_instance_valid(hud_mesh):
-		hud_mesh.visible = false
-		hud_mesh.scale = Vector3.ZERO
-	if sub_viewport and is_instance_valid(sub_viewport):
-		sub_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
-	set_process(true)
-	_connect_gesture_signals()
-	print("[VRHUD] Micro-HUD del jugador fijo en pantalla (CanvasLayer abajo-izquierda).")
+	# Compat: misma ruta que anclar a cámara.
+	_anchor_hud_to_camera()
 
 
 func _anchor_hud_to_camera() -> bool:
-	# Compat: ya no ancla 3D. Solo marca listo el HUD de pantalla.
-	_finalize_screen_hud()
+	is_wrist_mode = false
+	wrist_hud_scale = 0.0
+
+	var camera: Camera3D = get_viewport().get_camera_3d() if get_viewport() else null
+	if camera == null and is_inside_tree():
+		var scene_n: Node = get_tree().current_scene if get_tree() else null
+		if scene_n:
+			camera = scene_n.find_child("XRCamera3D", true, false) as Camera3D
+	if camera == null:
+		_corner_hud_ready = false
+		set_process(true)
+		return false
+
+	_cached_camera = camera
+	# Reparentar el nodo VRHUD completo para conservar ViewportTexture relativo al SubViewport.
+	if get_parent() != camera:
+		var old_parent: Node = get_parent()
+		if old_parent:
+			old_parent.remove_child(self)
+		camera.add_child(self)
+
+	position = Vector3(horizontal_offset, vertical_offset, -distance_from_camera)
+	rotation = Vector3(deg_to_rad(tilt_angle_degrees), deg_to_rad(yaw_angle_degrees), 0.0)
+	if hud_mesh and is_instance_valid(hud_mesh):
+		hud_mesh.visible = true
+		hud_mesh.scale = Vector3.ONE
+		hud_mesh.position = Vector3.ZERO
+	if sub_viewport and is_instance_valid(sub_viewport):
+		sub_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	_corner_hud_ready = true
+	_hud_dirty = true
+	set_process(true)
+	_connect_gesture_signals()
+	print("[VRHUD] Micro-HUD FOV anclado a cámara (abajo-izquierda, x=%.2f)." % horizontal_offset)
 	return true
 
 
@@ -297,7 +318,7 @@ func _on_target_locked_state_changed(is_locked: bool) -> void:
 
 
 func _reparent_to_camera_fallback() -> void:
-	_finalize_screen_hud()
+	_anchor_hud_to_camera()
 
 
 func _get_ui_tex(fn: String) -> Texture2D:
@@ -323,9 +344,7 @@ static func resolve_hex_portrait_path(char_name: String, form_name: String = "")
 #                 BP compacto
 # -----------------------------------------------------------------
 func _build_dragon_ball_hud() -> void:
-	if _screen_hud_layout == null or not is_instance_valid(_screen_hud_layout):
-		_setup_screen_hud_layer()
-	var hud_layout: Control = _screen_hud_layout
+	var hud_layout: Control = _ensure_viewport_hud_layout()
 	if hud_layout == null:
 		return
 
@@ -708,15 +727,17 @@ func _process(delta: float) -> void:
 	if _cached_camera == null or not is_instance_valid(_cached_camera) or not _cached_camera.is_inside_tree():
 		_cached_camera = get_viewport().get_camera_3d()
 
-	# HUD fijo de pantalla: nunca reactivar el mesh 3D (brazo/visor espacial)
+	# Overlay FOV: reintentar ancla si la cámara aún no existía
 	if not _corner_hud_ready:
-		_finalize_screen_hud()
-	if hud_mesh and is_instance_valid(hud_mesh) and hud_mesh.visible:
-		hud_mesh.visible = false
-		hud_mesh.scale = Vector3.ZERO
+		_anchor_hud_to_camera()
+	if hud_mesh and is_instance_valid(hud_mesh) and not hud_mesh.visible and _corner_hud_ready:
+		hud_mesh.visible = true
+		hud_mesh.scale = Vector3.ONE
 	if not _power_scan_connected:
 		_connect_power_scan_signals()
-	_hud_dirty = false
+	if _hud_dirty and sub_viewport and is_instance_valid(sub_viewport):
+		sub_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+		_hud_dirty = false
 
 	if _scan_timer > 0.0:
 		_scan_timer = maxf(_scan_timer - delta, 0.0)
@@ -914,7 +935,7 @@ func _refresh_power_slots() -> void:
 			overlay = "%.0f" % ceilf(rem_cd)
 			tint = Color(0.50, 0.55, 0.60, 0.60)
 		elif locked:
-			overlay = "🔒"
+			overlay = "%d" % int(info.get("meter", 0.0))
 			tint = Color(0.55, 0.55, 0.60, 0.45)
 		elif ready:
 			overlay = ""
@@ -1660,6 +1681,7 @@ func refresh_for_character_swap() -> void:
 	_refresh_hex_portraits()
 	_update_moves_guide_text(current_controller_mode)
 	if hud_mesh and is_instance_valid(hud_mesh):
-		hud_mesh.visible = false
+		hud_mesh.visible = true
+		hud_mesh.scale = Vector3.ONE
 	if sub_viewport and is_instance_valid(sub_viewport):
-		sub_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
+		sub_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE

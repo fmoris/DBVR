@@ -2654,6 +2654,10 @@ func _resolve_unblocked_hit(note: Dictionary, zone: Dictionary, custom_popup: St
 				_modify_fighter_ki(attacker, 2.0)
 		if defender.has_method("take_hit"):
 			defender.take_hit(raw_dmg_scaled, atk_to_def_uh, not is_soft_jab)
+		if attacker and attacker.has_method("note_melee_super_meter"):
+			attacker.note_melee_super_meter(true)
+		if defender.has_method("note_melee_super_meter"):
+			defender.note_melee_super_meter(false)
 		if defender.get("procedural_animator"):
 			defender.procedural_animator.trigger_hit_flinch(0.75 if (is_hammer or is_v3) else (0.25 if is_soft_jab else 0.45), atk_to_def_uh)
 

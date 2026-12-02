@@ -1639,6 +1639,14 @@ func _spawn_special_projectile(power: Resource) -> void:
 	var base_dmg = power.base_damage_np
 	if power.is_finisher and not (player and player.is_in_zenkai_state):
 		base_dmg = 4500.0
+	if player and player.has_method("consume_super_meter"):
+		var charge_ratio: float = float(player.get("last_super_charge_time")) if player.get("last_super_charge_time") != null else 1.0
+		var allow_low: bool = bool(player.get("super_meter_waived")) or bool(player.get("is_in_followup_bullet_time"))
+		var opp_beam: Node3D = player._get_opponent() if player.has_method("_get_opponent") else null
+		if opp_beam and is_instance_valid(opp_beam) and bool(opp_beam.get("is_in_beam_sequence")):
+			allow_low = true
+		var pot: float = player.consume_super_meter(power, allow_low)
+		base_dmg *= CharacterInstance.super_charge_power_mult(charge_ratio) * maxf(pot, 0.72 if allow_low else pot)
 
 	var is_ult_tech = power.is_finisher or power.power_name.contains("Super") or power.power_name == "Genkidama" or bool(player and player.is_in_zenkai_state)
 	var tier_val = 4 if is_ult_tech else 3

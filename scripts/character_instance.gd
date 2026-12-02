@@ -218,6 +218,9 @@ var melee_approach_progress: float = 0.0
 var _power_cooldowns: Dictionary = {}
 var global_super_recovery_timer: float = 0.0
 const GLOBAL_SUPER_RECOVERY_SEC: float = 3.0
+var super_meter: float = 0.0
+var super_meter_waived: bool = false
+var super_launch_ki_prepaid: bool = false
 var comeback_zenkai_timer: float = 0.0
 const COMEBACK_ZENKAI_DURATION_SEC: float = 15.0
 var _limit_break_tiers_used: Array[int] = []
@@ -2792,12 +2795,96 @@ func start_power_cooldown(tech_name: String) -> void:
 	global_super_recovery_timer = GLOBAL_SUPER_RECOVERY_SEC
 
 
+static func super_charge_power_mult(charge_ratio: float) -> float:
+	var t: float = clampf(charge_ratio, 0.55, 1.35)
+	if t <= 1.0:
+		return lerpf(0.62, 1.0, (t - 0.55) / 0.45)
+	return lerpf(1.0, 1.25, (t - 1.0) / 0.35)
+
+
+static func is_heavy_super_name(tech_name: String) -> bool:
+	var low: String = tech_name.to_lower()
+	return ("final flash" in low) or ("final explosion" in low) or ("gamma" in low) or ("genkidama" in low) or ("big bang" in low) or ("super kamehameha" in low)
+
+
+func note_melee_super_meter(landed_hit: bool) -> void:
+	var cfg: KiEconomyConfig = KiEconomyConfig.get_default()
+	var gain: float = float(cfg.super_meter_per_hit_landed) if landed_hit else float(cfg.super_meter_per_hit_taken)
+	super_meter = clampf(super_meter + gain, 0.0, 100.0)
+
+
+func super_meter_threshold(power: Resource) -> float:
+	var cfg: KiEconomyConfig = KiEconomyConfig.get_default()
+	if power == null:
+		return float(cfg.super_meter_base_open)
+	var tech: String = String(power.power_name)
+	return float(cfg.super_meter_heavy_open) if is_heavy_super_name(tech) else float(cfg.super_meter_base_open)
+
+
+func super_meter_spend(power: Resource) -> float:
+	var cfg: KiEconomyConfig = KiEconomyConfig.get_default()
+	if power == null:
+		return float(cfg.super_meter_base_spend)
+	return float(cfg.super_meter_heavy_spend) if is_heavy_super_name(String(power.power_name)) else float(cfg.super_meter_base_spend)
+
+
+func super_meter_factor(power: Resource, allow_below: bool) -> float:
+	var cfg: KiEconomyConfig = KiEconomyConfig.get_default()
+	var floor_v: float = float(cfg.super_meter_potency_floor)
+	if is_in_zenkai_state and power != null and bool(power.get("is_finisher")):
+		return 1.0
+	var threshold: float = super_meter_threshold(power)
+	var meter_now: float = 100.0 if (is_in_zenkai_state and power != null and bool(power.get("is_finisher"))) else super_meter
+	if meter_now + 0.01 < threshold:
+		return floor_v if allow_below else 0.0
+	var span: float = maxf(100.0 - threshold, 1.0)
+	var u: float = clampf((meter_now - threshold) / span, 0.0, 1.0)
+	return lerpf(floor_v, 1.0, u)
+
+
+func consume_super_meter(power: Resource, allow_below: bool) -> float:
+	var factor: float = super_meter_factor(power, allow_below)
+	if factor <= 0.0 and not allow_below:
+		return 0.0
+	var spend: float = super_meter_spend(power)
+	super_meter = clampf(super_meter - spend, 0.0, 100.0)
+	super_meter_waived = false
+	return factor if factor > 0.0 else float(KiEconomyConfig.get_default().super_meter_potency_floor)
+
+
+func get_super_charge_full_sec(tech_name: String) -> float:
+	var lookup: String = tech_name
+	match tech_name:
+		"galick_ho":
+			lookup = "Galick Ho"
+		"big_bang":
+			lookup = "Big Bang Attack"
+		"final_flash":
+			lookup = "Final Flash"
+		"kamehameha":
+			lookup = "Super Kamehameha" if is_in_zenkai_state else "Kamehameha"
+		"genkidama":
+			lookup = "Genkidama"
+	var power: PowerData = get_power_by_name(lookup)
+	if power == null and character_data and character_data.powers:
+		for p in character_data.powers:
+			if p and String(p.gesture_trigger) == tech_name:
+				power = p
+				break
+	if power and power.get("charge_duration_sec") != null:
+		return maxf(float(power.charge_duration_sec), 0.6)
+	return 1.8
+
+
 func is_power_usable(power: Resource) -> bool:
 	if power == null:
 		return false
 	var is_ki_blast: bool = String(power.gesture_trigger).to_lower() == "ki_blast"
 	var opp: Node3D = _get_opponent()
 	var is_counter_clash: bool = opp != null and is_instance_valid(opp) and bool(opp.get("is_in_beam_sequence"))
+	var meter_open: bool = is_ki_blast or is_counter_clash or super_meter_waived or bool(get("is_in_followup_bullet_time")) or (is_in_zenkai_state and bool(power.get("is_finisher"))) or super_meter + 0.01 >= super_meter_threshold(power)
+	if not is_ki_blast and not meter_open:
+		return false
 
 	# Anti-spam: cooldown individual + ventana global post-Súper (3.0s), exento para Ki Blast o contraataque en Beam Clash
 	if not is_ki_blast and not is_counter_clash:
@@ -2832,6 +2919,9 @@ func get_power_block_reason(power: Resource) -> String:
 	var is_ki_blast: bool = String(power.gesture_trigger).to_lower() == "ki_blast"
 	var opp: Node3D = _get_opponent()
 	var is_counter_clash: bool = opp != null and is_instance_valid(opp) and bool(opp.get("is_in_beam_sequence"))
+	if not is_ki_blast and not is_counter_clash and not super_meter_waived and not bool(get("is_in_followup_bullet_time")):
+		if not (is_in_zenkai_state and bool(power.get("is_finisher"))) and super_meter + 0.01 < super_meter_threshold(power):
+			return "⚡ %s se gana peleando (%d/%d)" % [power.power_name, int(super_meter), int(super_meter_threshold(power))]
 	if not is_ki_blast and not is_counter_clash:
 		if global_super_recovery_timer > 0.0:
 			return "⏳ Recuperación post-Super: %.1fs" % global_super_recovery_timer
@@ -2891,7 +2981,9 @@ func get_super_cooldown_slots() -> Array[Dictionary]:
 			continue
 		var rem_cd: float = get_power_cooldown_remaining(p.power_name)
 		var min_ratio: float = float(p.min_np_ratio) if p.get("min_np_ratio") != null else 0.0
-		var locked: bool = (not is_in_zenkai_state and current_transformation == null and min_ratio > 0.0 and np_ratio < min_ratio)
+		var need_meter: float = super_meter_threshold(p)
+		var meter_locked: bool = super_meter + 0.01 < need_meter and not (is_in_zenkai_state and bool(p.get("is_finisher")))
+		var locked: bool = meter_locked or (not is_in_zenkai_state and current_transformation == null and min_ratio > 0.0 and np_ratio < min_ratio)
 		var icon_fn: String = "finisher_lv2.png" if bool(p.get("is_finisher")) else "icon_burst.png"
 		if "kamehameha" in String(p.power_name).to_lower() or "galick" in String(p.power_name).to_lower():
 			icon_fn = "icon_ki_blast.png"
@@ -2901,6 +2993,8 @@ func get_super_cooldown_slots() -> Array[Dictionary]:
 			"cd": rem_cd,
 			"ready": rem_cd <= 0.05 and not locked,
 			"locked": locked,
+			"meter": super_meter,
+			"meter_need": need_meter,
 			"icon": icon_fn
 		})
 		if slots.size() >= 4:

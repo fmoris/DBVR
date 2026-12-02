@@ -196,9 +196,12 @@ func start_sequence(p_attacker: Node3D, p_defender: Node3D, p_strike_factor: flo
 	attacker.set("followup_bullet_time_timer", _intro_pause_total + _ramp_total + _decision_total + 4.0)
 
 	if p_award_launch_bonus:
-		var launch_bonus: float = float(cfg.followup_launch_ki_bonus) if cfg.get("followup_launch_ki_bonus") != null else 14.0
-		if attacker.has_method("recharge_ki"):
-			attacker.recharge_ki(launch_bonus)
+		var already_paid: bool = bool(attacker.get("super_launch_ki_prepaid"))
+		attacker.set("super_launch_ki_prepaid", false)
+		if not already_paid:
+			var launch_bonus: float = float(cfg.followup_launch_ki_bonus) if cfg.get("followup_launch_ki_bonus") != null else 14.0
+			if attacker.has_method("recharge_ki"):
+				attacker.recharge_ki(launch_bonus)
 
 	var atk_bp: float = float(attacker.get("current_np")) if attacker.get("current_np") != null else 10000.0
 	var already_crashed: bool = bool(defender.get("is_defenseless_crash")) or (int(defender.get("vulnerability_state")) if defender.get("vulnerability_state") != null else 0) == 3
@@ -596,6 +599,8 @@ func _poll_ai_decision(real_dt: float) -> void:
 
 
 func notify_super_charge_started(_tech_name: String = "") -> void:
+	if attacker and is_instance_valid(attacker):
+		attacker.set("super_meter_waived", true)
 	if not is_active:
 		return
 	if state == FollowUpState.DECISION_WINDOW or state == FollowUpState.RAMP_TO_BT or state == FollowUpState.HITSTOP:
@@ -659,6 +664,8 @@ func choose_ai_fast_super() -> bool:
 			defender._log_combat_event("🔥 ¡RIVAL CARGANDO SÚPER 2.4x! Prepárate para Z-Vanish, Desvío o Choque.", "warning")
 	last_action_chosen = "fast_super"
 	_finish_sequence("fast_super", false)
+	if attacker and is_instance_valid(attacker):
+		attacker.set("super_meter_waived", true)
 	if ai_ctrl.has_method("trigger_followup_fast_super"):
 		ai_ctrl.call("trigger_followup_fast_super", fast_mult)
 	elif ai_ctrl.has_method("_transition_to"):

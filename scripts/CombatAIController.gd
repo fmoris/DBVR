@@ -710,7 +710,7 @@ func _select_ai_super_power() -> Dictionary:
 			"color": p_col,
 			"damage": chosen.base_damage_np,
 			"ki_cost": chosen.ki_cost,
-			"charge_duration": clampf(chg_dur * 0.85, 1.1, 3.8),
+			"charge_duration": maxf(chg_dur, 0.6),
 			"tier": 4 if (chosen.is_finisher or "BIG BANG" in chosen.power_name.to_upper() or "GENKIDAMA" in chosen.power_name.to_upper()) else 3
 		}
 	return {}
@@ -849,6 +849,12 @@ func _spawn_kamehameha_beam(_target_pos: Vector3) -> void:
 	if host and host.has_method("start_super_beam_sequence"):
 		var opp = host._get_opponent()
 		if opp and is_instance_valid(opp):
+			host.set("last_super_charge_time", 1.0)
+			if host.has_method("consume_super_meter"):
+				var fired: PowerData = host.get_power_by_name(s_name) if host.has_method("get_power_by_name") else null
+				var allow_low: bool = bool(host.get("super_meter_waived")) or bool(host.get("is_in_followup_bullet_time"))
+				var pot: float = host.consume_super_meter(fired, allow_low)
+				s_dmg *= CharacterInstance.super_charge_power_mult(1.0) * maxf(pot, 0.72 if allow_low else pot)
 			host.start_super_beam_sequence(s_name, s_color, s_dmg, s_tier)
 			return
 

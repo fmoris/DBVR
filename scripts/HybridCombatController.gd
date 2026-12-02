@@ -1440,23 +1440,6 @@ func _process_super_powers(delta: float) -> void:
 				_reset_super_state()
 				return
 
-		# Consumo continuo de Ki durante la carga (exento en seguimiento acelerado)
-		if player and is_instance_valid(player) and not in_followup:
-			var drain_rate: float = KiEconomyConfig.get_default().super_charge_drain_per_sec
-
-			if player.current_ki > 0.0:
-				player.consume_ki(drain_rate * eff_dt)
-			else:
-				# ¡SOBRE-ESFUERZO VITAL DURANTE LA CARGA!
-				var vital_drain: float = 350.0 * eff_dt
-				player.current_np = max(1.0, player.current_np - vital_drain)
-				player._notify_stats()
-				_pulse_haptic(left_controller, 160.0, 0.85, eff_dt)
-				_pulse_haptic(right_controller, 160.0, 0.85, eff_dt)
-				if int(super_charge_timer * 10) % 4 == 0:
-					if gesture_tree and gesture_tree.has_signal("phase_changed"):
-						gesture_tree.emit_signal("phase_changed", "¡SOBRE-ESFUERZO VITAL! (QUEMANDO FUERZA VITAL)")
-
 		var super_spd_mult: float = player.get_dramatic_modifier("super_charge_speed_mult", 1.0) if (player and is_instance_valid(player) and player.has_method("get_dramatic_modifier")) else 1.0
 		super_spd_mult *= VoiceCombatManager.get_charge_speed_multiplier(super_power_type)
 		var opp_sup: Node = player._get_opponent() if (player and is_instance_valid(player) and player.has_method("_get_opponent")) else null
@@ -1477,7 +1460,25 @@ func _process_super_powers(delta: float) -> void:
 		if is_chain_fast_charge:
 			var cfg_fast: KiEconomyConfig = KiEconomyConfig.get_default()
 			super_spd_mult *= float(cfg_fast.followup_super_charge_mult) if cfg_fast.get("followup_super_charge_mult") != null else 2.4
-		super_charge_timer += charge_dt * super_spd_mult
+		var clock_step: float = charge_dt * super_spd_mult
+		super_charge_timer += clock_step
+		if player and is_instance_valid(player):
+			var drain_rate: float = KiEconomyConfig.get_default().super_charge_drain_per_sec
+			if player.current_ki > 0.0:
+				player.consume_ki(drain_rate * clock_step)
+			if player.current_ki <= 0.0:
+				var ready_cut: float = 1.8 * 0.55
+				if player.has_method("get_super_charge_full_sec"):
+					ready_cut = player.get_super_charge_full_sec(super_power_type) * 0.55
+				if super_charge_timer >= ready_cut:
+					_execute_super_fire(super_power_type)
+				else:
+					if gesture_tree:
+						gesture_tree._cancel_action("%s se apagó: sin Ki para seguir cargando" % super_power_type.capitalize())
+						gesture_tree._reset_to_idle()
+					super_cooldown = 0.20
+					_reset_super_state()
+				return
 		_pulse_haptic(left_controller, 110.0, clamp(0.25 + super_charge_timer * 0.35, 0.25, 0.95), eff_dt)
 		_pulse_haptic(right_controller, 110.0, clamp(0.25 + super_charge_timer * 0.35, 0.25, 0.95), eff_dt)
 
@@ -1516,14 +1517,12 @@ func _process_super_powers(delta: float) -> void:
 		else:
 			buttons_held = l_grip or r_grip
 
-		# Tiempo mínimo de carga ágil antes de habilitar disparo en Fase 2
-		var min_fire_time: float = 0.45
-		match super_power_type:
-			"galick_ho": min_fire_time = 0.45
-			"kamehameha": min_fire_time = 0.45
-			"big_bang": min_fire_time = 0.55
-			"final_flash": min_fire_time = 0.55
-			"genkidama": min_fire_time = 0.65
+		var full_charge: float = 1.8
+		if player and is_instance_valid(player) and player.has_method("get_super_charge_full_sec"):
+			full_charge = player.get_super_charge_full_sec(super_power_type)
+		var min_fire_time: float = full_charge * 0.55
+		if super_charge_timer > full_charge * 1.35:
+			super_charge_timer = full_charge * 1.35
 
 		if super_charge_timer < min_fire_time:
 			if super_power_type == "kamehameha" or super_power_type == "galick_ho":
@@ -1659,7 +1658,8 @@ func _execute_super_fire(tech_name: String) -> void:
 				super_cooldown = 0.25
 				return
 
-		player.set("last_super_charge_time", super_charge_timer)
+		var full_for_ratio: float = player.get_super_charge_full_sec(tech_name) if player.has_method("get_super_charge_full_sec") else 1.8
+		player.set("last_super_charge_time", clampf(super_charge_timer / maxf(full_for_ratio, 0.4), 0.55, 1.35))
 		var power_lookup = ""
 		match tech_name:
 			"galick_ho": power_lookup = "Galick Ho"
