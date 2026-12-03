@@ -491,8 +491,11 @@ func _tick_ai_stabilization(real_dt: float) -> void:
 	var v_state: int = int(defender.get("vulnerability_state")) if defender.get("vulnerability_state") != null else 0
 	if v_state != 1: # AIRBORNE_LAUNCHED
 		return
+	var flown: float = float(defender.get("ballistic_elapsed")) if defender.get("ballistic_elapsed") != null else 0.0
+	if flown < 0.55:
+		return
 	var req: float = maxf(float(defender.get("air_brake_required_effort")) if defender.get("air_brake_required_effort") != null else 5.0, 2.0)
-	var rate: float = clampf(1.55 / req, 0.12, 0.55)
+	var rate: float = clampf(0.42 / req, 0.035, 0.14)
 	_last_ai_stab_progress = minf(_last_ai_stab_progress + rate * real_dt, 1.0)
 	defender.set("air_brake_progress", _last_ai_stab_progress)
 	if _last_ai_stab_progress >= 1.0:
@@ -938,7 +941,7 @@ func _execute_hammer_slam_impact(swing_speed: float) -> void:
 	var dmg: float = clampf((540.0 + swing_speed * 65.0) * ratio_bp, 420.0, 1250.0)
 
 	if defender.has_method("take_hit"):
-		defender.take_hit(dmg, Vector3.DOWN, true)
+		defender.take_hit(dmg, Vector3.DOWN, true, true)
 	if attacker.has_method("increase_np"):
 		attacker.increase_np(dmg * 0.75)
 

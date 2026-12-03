@@ -2064,7 +2064,7 @@ func _process_defense_rhythm(delta: float) -> void:
 					if phase != DomePhase.DEFENSE_RHYTHM:
 						return
 			elif not defender_is_player and t_diff <= 0.05:
-				_resolve_ai_defense(active_note, active_zone)
+				_resolve_ai_defense(active_note, active_zone, t_diff)
 				if phase != DomePhase.DEFENSE_RHYTHM:
 					return
 		elif t_diff < -0.22:
@@ -2653,7 +2653,7 @@ func _resolve_unblocked_hit(note: Dictionary, zone: Dictionary, custom_popup: St
 				raw_dmg_scaled *= (1.0 + kiai_bonus)
 				_modify_fighter_ki(attacker, 2.0)
 		if defender.has_method("take_hit"):
-			defender.take_hit(raw_dmg_scaled, atk_to_def_uh, not is_soft_jab)
+			defender.take_hit(raw_dmg_scaled, atk_to_def_uh, not is_soft_jab, is_hammer or is_v3)
 		if attacker and attacker.has_method("note_melee_super_meter"):
 			attacker.note_melee_super_meter(true)
 		if defender.has_method("note_melee_super_meter"):
@@ -2750,7 +2750,88 @@ func _resolve_unblocked_hit(note: Dictionary, zone: Dictionary, custom_popup: St
 					return
 
 
-func _resolve_ai_defense(note: Dictionary, zone: Dictionary) -> void:
+## Misma matriz que el jugador. Martillo = solo Vanish. Rápido = 1 mano o Guardia X.
+## Cargado/V3: 1 mano se rompe; parry solo en ±0.12; choque solo con puño que pasa el evaluador.
+static func choose_ai_melee_defense(
+	note_kind: String,
+	t_diff: float,
+	def_ki: float,
+	vanish_cost: float,
+	guard_cost: float,
+	roll: float,
+	difficulty: int,
+	in_zenkai: bool,
+	bp_ratio: float
+) -> String:
+	var diff_scale: float = 0.62 if difficulty <= 0 else (1.18 if difficulty >= 2 else 1.0)
+	var zenkai_vanish: float = 0.04 if in_zenkai else 0.0
+	var zenkai_parry: float = 0.03 if in_zenkai else 0.0
+	var r: float = clampf(roll, 0.0, 0.999)
+	var action: String = "WHIFF"
+	var cursor: float = 0.0
+	if note_kind == "hammer":
+		var vanish_w: float = ((0.20 + zenkai_vanish) * diff_scale) if def_ki >= vanish_cost else 0.0
+		if absf(t_diff) > 0.28:
+			vanish_w = 0.0
+		action = "VANISH" if r < vanish_w else "WHIFF"
+	elif note_kind == "quick":
+		var hand_w: float = 0.22 * diff_scale
+		var guard_w: float = (0.12 * diff_scale) if def_ki >= guard_cost else 0.0
+		if r < hand_w:
+			action = "HAND_BLOCK"
+		elif r < hand_w + guard_w:
+			action = "GUARD_X"
+	else:
+		var can_parry: bool = absf(t_diff) <= 0.12
+		var can_clash: bool = bp_ratio >= 0.70 and absf(t_diff) <= 0.22
+		var break_w: float = 0.10 * diff_scale
+		var guard_h: float = (0.12 * diff_scale) if def_ki >= guard_cost else 0.0
+		var clash_w: float = (0.08 * diff_scale) if can_clash else 0.0
+		var parry_w: float = ((0.06 + zenkai_parry) * diff_scale) if can_parry else 0.0
+		var vanish_h: float = ((0.07 + zenkai_vanish) * diff_scale) if def_ki >= vanish_cost else 0.0
+		cursor = break_w
+		if r < cursor:
+			action = "HAND_BLOCK"
+		else:
+			cursor += guard_h
+			if r < cursor:
+				action = "GUARD_X"
+			else:
+				cursor += clash_w
+				if r < cursor:
+					action = "CLASH"
+				else:
+					cursor += parry_w
+					if r < cursor:
+						action = "PARRY"
+					else:
+						cursor += vanish_h
+						if r < cursor:
+							action = "VANISH"
+	var is_hammer: bool = note_kind == "hammer"
+	var is_heavy: bool = note_kind != "quick"
+	if action == "CLASH":
+		var ev_c: String = evaluate_one_hand_defense_input(t_diff, true, true, true, true, false, 0.10, 1.80, 2.20, is_hammer, true)
+		if ev_c != "CLASH":
+			return "WHIFF"
+	elif action == "PARRY":
+		var ev_p: String = evaluate_one_hand_defense_input(t_diff, true, true, true, true, true, 0.08, 0.20, 0.40, is_hammer, true)
+		if ev_p != "PARRY":
+			return "WHIFF"
+	elif action == "HAND_BLOCK":
+		var ev_b: String = evaluate_one_hand_defense_input(t_diff, true, false, true, false, false, 0.08, 0.0, 0.2, is_hammer, is_heavy)
+		if ev_b != "BLOCK_GREEN" and ev_b != "BLOCK_YELLOW":
+			return "WHIFF"
+	elif action == "VANISH":
+		var can_v: bool = can_z_vanish_attack(note_kind == "charged" or note_kind == "v3", note_kind == "v3", is_hammer)
+		if not can_v:
+			return "WHIFF"
+	elif action == "GUARD_X" and is_hammer:
+		return "WHIFF"
+	return action
+
+
+func _resolve_ai_defense(note: Dictionary, zone: Dictionary, t_diff: float = 0.0) -> void:
 	var is_hammer: bool = bool(note.get("is_hammer", false))
 	var is_v3: bool = bool(note.get("is_charged_v3", false))
 	var is_charged: bool = bool(note.get("is_charged", false))
@@ -2762,7 +2843,7 @@ func _resolve_ai_defense(note: Dictionary, zone: Dictionary) -> void:
 	var cfg_ai_d: KiEconomyConfig = KiEconomyConfig.get_default()
 	var kiai_cost: float = float(cfg_ai_d.melee_explosive_wave_cost) if cfg_ai_d.get("melee_explosive_wave_cost") != null else 16.0
 	var vanish_cost: float = float(_get_vanish_cost_and_label(defender).get("cost", cfg_ai_d.melee_vanish_cost))
-	var guard_cost: float = float(cfg_ai_d.melee_hammer_guard_cost) if is_hammer else (float(cfg_ai_d.melee_guard_charged_cost) if is_charged else float(cfg_ai_d.melee_guard_quick_cost))
+	var guard_cost: float = float(cfg_ai_d.melee_guard_charged_cost) if (is_charged or is_v3) else float(cfg_ai_d.melee_guard_quick_cost)
 
 	# Onda Kiai de emergencia disponible también para la IA si recibe 2+ golpes limpios con Ki suficiente (máx. 1 por cúpula)
 	if not _explosive_wave_used_this_dome and _round_unblocked_hits_taken >= 2 and def_ki >= kiai_cost and _lore_ctrl and not bool(_lore_ctrl.get("is_event_active")) and randf() < 0.35:
@@ -2781,72 +2862,26 @@ func _resolve_ai_defense(note: Dictionary, zone: Dictionary) -> void:
 		_resolve_unblocked_hit(note, zone)
 		return
 
-	var roll: float = randf()
-	var acc: float = 0.0
-	if is_hammer:
-		var vanish_w_h: float = (0.38 if in_zenkai else 0.24) if def_ki >= vanish_cost else 0.0
-		if vanish_w_h > 0.0 and roll < vanish_w_h:
+	var note_kind: String = "hammer" if is_hammer else ("v3" if is_v3 else ("charged" if is_charged else "quick"))
+	var ai_diff: int = 1
+	var ai_node: Node = defender.get_node_or_null("CombatAIController") if defender else null
+	if ai_node != null and ai_node.get("difficulty") != null:
+		ai_diff = clampi(int(ai_node.get("difficulty")), 0, 2)
+	var action: String = choose_ai_melee_defense(note_kind, t_diff, def_ki, vanish_cost, guard_cost, randf(), ai_diff, in_zenkai, r_bp)
+	match action:
+		"VANISH":
 			_resolve_defensive_z_vanish(note, zone)
-			return
-		_resolve_unblocked_hit(note, zone)
-	elif is_v3:
-		var parry_w: float = 0.16 if in_zenkai else 0.0
-		var clash_w: float = 0.24 if r_bp >= 0.72 else 0.0
-		var vanish_w: float = 0.18 if def_ki >= vanish_cost else 0.0
-		var guard_w_v3: float = 0.16 if def_ki >= guard_cost else 0.0
-		acc += parry_w
-		if parry_w > 0.0 and roll < acc:
+		"PARRY":
 			_resolve_perfect_parry(note, zone)
-			return
-		acc += clash_w
-		if clash_w > 0.0 and roll < acc:
+		"CLASH":
 			_resolve_fist_clash(note, zone, 0)
-			return
-		acc += vanish_w
-		if vanish_w > 0.0 and roll < acc:
-			_resolve_defensive_z_vanish(note, zone)
-			return
-		acc += guard_w_v3
-		if guard_w_v3 > 0.0 and roll < acc:
+		"GUARD_X":
 			_resolve_cross_arm_guard(note, zone)
-			return
-		_resolve_unblocked_hit(note, zone)
-	elif is_charged:
-		var parry_w: float = 0.12 if in_zenkai else 0.0
-		var guard_w: float = 0.40 if def_ki >= guard_cost else 0.0
-		var clash_w: float = 0.18 if r_bp >= 0.70 else 0.0
-		var vanish_w_c: float = 0.12 if def_ki >= vanish_cost else 0.0
-		acc += parry_w
-		if parry_w > 0.0 and roll < acc:
-			_resolve_perfect_parry(note, zone)
-			return
-		acc += guard_w
-		if guard_w > 0.0 and roll < acc:
-			_resolve_cross_arm_guard(note, zone)
-			return
-		acc += clash_w
-		if clash_w > 0.0 and roll < acc:
-			_resolve_fist_clash(note, zone, 0)
-			return
-		acc += vanish_w_c
-		if vanish_w_c > 0.0 and roll < acc:
-			_resolve_defensive_z_vanish(note, zone)
-			return
-		_resolve_unblocked_hit(note, zone)
-	else:
-		# Nv.1 Rápido: SOLO Bloqueo 1 Mano o Guardia X Tortuga (sin Parry, Choque ni Z-Vanish)
-		var deflect_w: float = 0.46
-		var guard_w: float = 0.24
-		acc += deflect_w
-		if roll < acc:
+		"HAND_BLOCK":
 			var ai_grade: String = "YELLOW" if randf() < 0.20 else "GREEN"
 			_resolve_hand_block(note, zone, 0, ai_grade)
-			return
-		acc += guard_w
-		if roll < acc:
-			_resolve_cross_arm_guard(note, zone)
-			return
-		_resolve_unblocked_hit(note, zone)
+		_:
+			_resolve_unblocked_hit(note, zone)
 
 
 func _check_ki_break_after_note() -> bool:

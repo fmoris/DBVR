@@ -51,6 +51,8 @@ Implementar y mantener el combate cuerpo a cuerpo en tiempo real, la Cúpula Mel
 - El popup de BP reutiliza un solo `Label3D` (`_bp_delta_popup_label`) por luchador y mata el tween anterior.
 - La Approach Bar urge desde 80% (háptico liviano una vez, flanco) y a 100% usa texto distinto. `MeleeHudPreview` fuerza `ANIME_CINEMA`; `TACTICAL_FLANKS` y `SCOUTER_DUAL_ARC` están deprecados y se coercen.
 - Input VR: `XRInputUtil` (umbrales + LeftHand por puntero). Hex: `HexPortraitUtil.resolve_path`. Cúpula cachea `_ki_cfg`; sin `action_card_*` / `_get_pips_string`; parry mid-combo + meta RECOVERED (ver arriba); `melee_dome_complete_ki_bonus` default 12.
+- La defensa melee de la IA sale de `MeleeTargetDome.choose_ai_melee_defense` y no puede hacer una acción que `evaluate_one_hand_defense_input` / `can_z_vanish_attack` rechazan: martillo solo Vanish o golpe limpio; rápido solo 1 mano o Guardia X; parry solo con `abs(t_diff) <= 0.12`; el choque tiene que pasar el umbral de puño. La 1 mano en cargado/V3 entra a `_resolve_hand_block` y se rompe.
+- Un lanzamiento ya conectado (`is_ballistic_launch` o knockback > 8 m/s) no se borra por `is_in_bullet_time` y se integra con `real_dt` cuando `Engine.time_scale < 0.85`. El martillo no hace snap al suelo: usa `launch_ballistic`. La IA no llama `complete_air_brake()` hasta `ballistic_elapsed >= 0.55`.
 
 ## Gate de Verificación
 ```powershell
