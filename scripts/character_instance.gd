@@ -960,7 +960,12 @@ func _physics_process(delta: float) -> void:
 			ragdoll_recovery_timer = 1.65
 	elif velocity.length_squared() > 0.001 and not is_in_bullet_time:
 		var pre_clamp_vy: float = velocity.y
-		var move_step = velocity * delta
+		# Follow-Up baja Engine.time_scale a 0.005–0.12. Lanzamiento y empuje fuerte integran en tiempo real.
+		var hard_launch: bool = is_ballistic_launch or (is_knocked_back and velocity.length_squared() > 64.0)
+		var motion_dt: float = delta
+		if hard_launch and Engine.time_scale < 0.85:
+			motion_dt = clampf(delta / maxf(Engine.time_scale, 0.005), 0.001, 0.08)
+		var move_step: Vector3 = velocity * (motion_dt if hard_launch else delta)
 		var kb_mover: Node3D = (get_parent() as Node3D) if (is_player and get_parent() is Node3D) else self
 		var safe_step: Vector3 = _resolve_solid_arena_step(kb_mover, move_step, false)
 		kb_mover.global_position += safe_step
@@ -976,7 +981,7 @@ func _physics_process(delta: float) -> void:
 			velocity.z = move_toward(velocity.z, 0.0, knockback_drag * delta)
 			velocity.y = move_toward(maxf(velocity.y, 0.0), 0.0, 4.5 * delta)
 		elif is_ballistic_launch and not is_ragdoll_active:
-			ballistic_elapsed += delta
+			ballistic_elapsed += motion_dt
 			if current_pos.y <= ground_h + 0.005 and ballistic_elapsed >= 0.08 and pre_clamp_vy <= 0.0:
 				is_ballistic_launch = false
 				ballistic_elapsed = 0.0
@@ -992,7 +997,7 @@ func _physics_process(delta: float) -> void:
 					velocity.y = 0.0
 					knockback_drag = 9.0
 			else:
-				velocity = step_ballistic_launch_velocity(velocity, delta, ballistic_air_damping, ballistic_gravity)
+				velocity = step_ballistic_launch_velocity(velocity, motion_dt, ballistic_air_damping, ballistic_gravity)
 		else:
 			# Resistencia aerodinámica / fricción estándar
 			velocity.x = move_toward(velocity.x, 0.0, knockback_drag * delta)
@@ -1018,6 +1023,9 @@ func _physics_process(delta: float) -> void:
 					is_knocked_back = false
 		if is_knocked_back and not is_ballistic_launch and velocity.length_squared() < 1.2:
 			is_knocked_back = false
+	elif is_in_bullet_time and (is_knocked_back or is_ballistic_launch):
+		# La cúpula pausa el desplazamiento, pero no borra un lanzamiento ya aplicado.
+		pass
 	elif is_knocked_back:
 		is_knocked_back = false
 		is_ballistic_launch = false
@@ -1290,7 +1298,7 @@ func _trigger_poise_resisted_feedback(hit_direction: Vector3) -> void:
 		_log_combat_event("[SUPER ARMOR] ¡%s aguanta los ataques mientras carga energía!" % c_poise_name, "info")
 
 
-func take_hit(amount_np: float, hit_direction: Vector3 = Vector3.ZERO, apply_kb: bool = true) -> void:
+func take_hit(amount_np: float, hit_direction: Vector3 = Vector3.ZERO, apply_kb: bool = true, unblockable: bool = false) -> void:
 	# Punto 5: Si el luchador va volando en Melee Dash y recibe un ataque, evaluar interrupción por tipo y BP
 	if is_flying_to_opponent and amount_np >= 10.0:
 		var opp_d: Node3D = _get_opponent()
@@ -1323,8 +1331,11 @@ func take_hit(amount_np: float, hit_direction: Vector3 = Vector3.ZERO, apply_kb:
 			else:
 				amount_np *= 0.25
 
+	# Martillo, V3 y Ki Blast lanzador atraviesan la Guardia Cruzada de la IA.
+	if unblockable and is_blocking:
+		is_blocking = false
 	# 1. Si está en postura de Guardia y no tiene la guardia rota, absorber con Bloqueo
-	if is_blocking and not is_guard_broken and amount_np >= 10.0:
+	if not unblockable and is_blocking and not is_guard_broken and amount_np >= 10.0:
 		combat_hit_received.emit(amount_np, true, apply_kb, hit_direction)
 		block_hit(amount_np, hit_direction)
 		return
@@ -4374,6 +4385,18 @@ func get_projectile_exclude_rids() -> Array[RID]:
 	return cached_exclude_rids
 
 
+static func build_ki_blast_launch_impulse(hit_dir: Vector3, effective_ratio: float) -> Vector3:
+	var h_dir := Vector3(hit_dir.x, 0.0, hit_dir.z)
+	if h_dir.length_squared() < 0.0001:
+		h_dir = Vector3.FORWARD
+	else:
+		h_dir = h_dir.normalized()
+	var ratio_l: float = clampf(effective_ratio, 1.50, 2.40)
+	var horiz: float = clampf(14.0 * ratio_l, 22.0, 32.0)
+	var vert: float = clampf(5.2 * ratio_l, 8.0, 12.0)
+	return clamp_launch_angle_diagonal(h_dir * horiz + Vector3.UP * vert, 28.0, h_dir)
+
+
 static func clamp_launch_angle_diagonal(impulse: Vector3, max_pitch_deg: float = 32.0, fallback_fwd: Vector3 = Vector3.FORWARD) -> Vector3:
 	var speed: float = impulse.length()
 	if speed < 0.001:
@@ -5516,7 +5539,7 @@ func _execute_hammer_strike_finisher(opponent: Node3D, swing_velocity: float, re
 	if opponent.has_method("set"):
 		opponent.set("is_blocking", false)
 	if not already_paid_in_dome and opponent.has_method("take_hit"):
-		opponent.take_hit(direct_damage, Vector3.ZERO)
+		opponent.take_hit(direct_damage, Vector3.ZERO, false, true)
 		increase_np(direct_damage * 0.70)
 
 	# 6. Cálculo cinético de aplastamiento diagonal hacia el suelo (nunca recto vertical para permitir apuntar remate)
@@ -5529,25 +5552,22 @@ func _execute_hammer_strike_finisher(opponent: Node3D, swing_velocity: float, re
 
 	var opp_pos_cur: Vector3 = opponent.get_parent().global_position if (opponent.get("is_player") and opponent.get_parent() is Node3D) else opponent.global_position
 	var ground_h: float = get_ground_elevation(opp_pos_cur)
-	opponent.set("is_ballistic_launch", false)
-	opponent.set("ballistic_elapsed", 0.0)
-	opponent.set("knockback_drag", 9.0)
-	opponent.set("velocity", final_impulse)
-	opponent.set("is_knocked_back", true)
-
-	# Si ya está cerca del piso (<= ground_h + 1.5m), estrellar y deslizar al frente en diagonal apuntable
-	if opp_pos_cur.y <= ground_h + 1.5:
-		if opponent.get("is_player"):
-			var p_orig = opponent.get_parent()
-			if p_orig is Node3D:
-				p_orig.global_position.y = ground_h
-		else:
-			opponent.global_position.y = ground_h
-		if opponent.has_method("_on_ground_crash_impact"):
-			opponent._on_ground_crash_impact(maxf(final_speed * 0.45, 12.0), opp_pos_cur, ground_h)
+	# Un martillo cerca del suelo sigue siendo un impulso diagonal, no un snap que anula el vuelo.
+	if opponent.get("is_player") and opponent.get_parent() is Node3D:
+		var p_orig_hm: Node3D = opponent.get_parent()
+		p_orig_hm.global_position.y = maxf(p_orig_hm.global_position.y, ground_h + 0.35)
+	else:
+		opponent.global_position.y = maxf(opp_pos_cur.y, ground_h + 0.85)
+	if opponent.has_method("set"):
+		opponent.set("is_in_bullet_time", false)
+	if opponent.has_method("launch_ballistic"):
+		opponent.launch_ballistic(final_impulse, 1.35, 14.0)
+	else:
 		opponent.set("knockback_drag", 9.0)
-		opponent.set("velocity", fwd * clampf(final_speed * 0.55, 14.0, 22.0))
-	elif bool(opponent.get("is_player")) and opponent.has_method("begin_air_brake"):
+		opponent.set("velocity", final_impulse)
+		opponent.set("is_knocked_back", true)
+		opponent.set("is_ballistic_launch", true)
+	if bool(opponent.get("is_player")) and opponent.has_method("begin_air_brake"):
 		opponent.begin_air_brake(final_impulse.length(), direct_damage, bp_atk, 9.0)
 
 	is_in_bullet_time = false
