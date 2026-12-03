@@ -610,9 +610,10 @@ func _apply_projectile_hit(char_node: Node, caster: Node, pos: Vector3, hit_dir:
 			if pre_drain > 0.0 and char_node.has_method("drain_ki"):
 				char_node.drain_ki(pre_drain)
 
-	# 4. Aplicar daño sin derribo prematuro: rápidos solo producen flinch; cargados empujan corto sin tumbar
-	var apply_kb_hit: bool = forced_guard_break
-	char_node.take_hit(effective_damage, hit_dir, apply_kb_hit)
+	# 4. Rápidos solo flinch. Cargado dominante (launches_air_brake) lanza. El resto empuja corto.
+	var launch_blast: bool = bool(profile.get("launches_air_brake", false)) and not was_char_blocking
+	var apply_kb_hit: bool = forced_guard_break and not launch_blast
+	char_node.take_hit(effective_damage, hit_dir, apply_kb_hit, launch_blast)
 
 	if is_perfect_return:
 		char_node.set("is_staggered", true)
@@ -626,9 +627,16 @@ func _apply_projectile_hit(char_node: Node, caster: Node, pos: Vector3, hit_dir:
 		char_node.apply_renzoku_knockdown(caster, hit_dir)
 	elif is_renzoku_juggle and not was_char_blocking and char_node.has_method("apply_air_juggle_suspend"):
 		char_node.apply_air_juggle_suspend(0.55)
+	elif launch_blast and char_node.has_method("launch_ballistic"):
+		var blast_impulse: Vector3 = CharacterInstance.build_ki_blast_launch_impulse(hit_dir, float(profile.get("effective_ratio", 1.8)))
+		char_node.launch_ballistic(blast_impulse, 1.18, 10.5)
+		if char_node.has_method("enter_airborne_launched"):
+			char_node.enter_airborne_launched(atk_bp, clampf(float(profile.get("effective_ratio", 1.8)) / 1.80, 1.0, 1.65), blast_impulse.length())
+		if bool(char_node.get("is_player")) and char_node.has_method("begin_air_brake"):
+			char_node.begin_air_brake(blast_impulse.length(), effective_damage, atk_bp, 2.6)
 	elif forced_guard_break and char_node.has_method("apply_knockback"):
 		char_node.apply_knockback(hit_dir, 15.0, 2.5)
-	elif is_charged_blast and not was_char_blocking and char_node.has_method("apply_knockback"):
+	elif is_charged_blast and not was_char_blocking and not launch_blast and char_node.has_method("apply_knockback"):
 		var short_push_dir: Vector3 = Vector3(hit_dir.x, 0.0, hit_dir.z).normalized() if Vector3(hit_dir.x, 0.0, hit_dir.z).length_squared() > 0.01 else hit_dir
 		char_node.apply_knockback(short_push_dir, 5.5, 4.2)
 
