@@ -982,7 +982,7 @@ func _physics_process(delta: float) -> void:
 			velocity.y = move_toward(maxf(velocity.y, 0.0), 0.0, 4.5 * delta)
 		elif is_ballistic_launch and not is_ragdoll_active:
 			ballistic_elapsed += motion_dt
-			if current_pos.y <= ground_h + 0.005 and ballistic_elapsed >= 0.08 and pre_clamp_vy <= 0.0:
+			if current_pos.y <= ground_h + 0.005 and ballistic_elapsed >= 0.24 and pre_clamp_vy <= 0.0:
 				is_ballistic_launch = false
 				ballistic_elapsed = 0.0
 				if pre_clamp_vy <= -13.5 and is_knocked_back:
@@ -4397,6 +4397,17 @@ static func build_ki_blast_launch_impulse(hit_dir: Vector3, effective_ratio: flo
 	return clamp_launch_angle_diagonal(h_dir * horiz + Vector3.UP * vert, 28.0, h_dir)
 
 
+static func build_hammer_launch_impulse(fwd_dir: Vector3, final_speed: float, height_above_ground: float) -> Vector3:
+	var h_fwd := Vector3(fwd_dir.x, 0.0, fwd_dir.z)
+	h_fwd = h_fwd.normalized() if h_fwd.length_squared() > 0.0001 else Vector3.FORWARD
+	var spd: float = clampf(final_speed, 24.0, 40.0)
+	if height_above_ground <= 2.5:
+		var rebound_dir: Vector3 = (h_fwd * 3.1 + Vector3.UP * 1.15).normalized()
+		return clamp_launch_angle_diagonal(rebound_dir * spd, 28.0, h_fwd)
+	var smash_dir: Vector3 = (h_fwd * 2.9 + Vector3.DOWN * 1.8).normalized()
+	return clamp_launch_angle_diagonal(smash_dir * spd, 28.0, h_fwd)
+
+
 static func clamp_launch_angle_diagonal(impulse: Vector3, max_pitch_deg: float = 32.0, fallback_fwd: Vector3 = Vector3.FORWARD) -> Vector3:
 	var speed: float = impulse.length()
 	if speed < 0.001:
@@ -5547,17 +5558,17 @@ func _execute_hammer_strike_finisher(opponent: Node3D, swing_velocity: float, re
 	var swing_mult: float = clampf(v_clean / 2.2, 0.85, 1.35)
 	var final_speed: float = clampf(28.0 * clampf(ratio_bp, 0.75, 1.45) * ki_mult * swing_mult, 24.0, 40.0)
 
-	var launch_dir: Vector3 = (fwd * 2.9 + Vector3.DOWN * 1.8).normalized()
-	var final_impulse: Vector3 = clamp_launch_angle_diagonal(launch_dir * final_speed, 28.0, fwd)
-
 	var opp_pos_cur: Vector3 = opponent.get_parent().global_position if (opponent.get("is_player") and opponent.get_parent() is Node3D) else opponent.global_position
 	var ground_h: float = get_ground_elevation(opp_pos_cur)
-	# Un martillo cerca del suelo sigue siendo un impulso diagonal, no un snap que anula el vuelo.
+	var height_above_ground: float = opp_pos_cur.y - ground_h
+	var final_impulse: Vector3 = build_hammer_launch_impulse(fwd, final_speed, height_above_ground)
+	if height_above_ground <= 2.5:
+		_spawn_ground_crash_vfx(Vector3(opp_pos_cur.x, ground_h + 0.05, opp_pos_cur.z), false)
 	if opponent.get("is_player") and opponent.get_parent() is Node3D:
 		var p_orig_hm: Node3D = opponent.get_parent()
 		p_orig_hm.global_position.y = maxf(p_orig_hm.global_position.y, ground_h + 0.35)
 	else:
-		opponent.global_position.y = maxf(opp_pos_cur.y, ground_h + 0.85)
+		opponent.global_position.y = maxf(opp_pos_cur.y, ground_h + 0.95)
 	if opponent.has_method("set"):
 		opponent.set("is_in_bullet_time", false)
 	if opponent.has_method("launch_ballistic"):

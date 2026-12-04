@@ -2638,7 +2638,7 @@ func _resolve_unblocked_hit(note: Dictionary, zone: Dictionary, custom_popup: St
 	last_impact_vector = real_launch_vec
 	var surge_dir: Vector3 = real_launch_vec.normalized()
 	var surge_mag: float = 8.2 if (is_charged or is_v3 or is_hammer) else 5.5
-	if not is_soft_jab:
+	if not is_soft_jab and not is_hammer and not is_v3:
 		_trigger_dynamic_melee_mobility(note_power, is_charged, is_v3, is_hammer, attacker, defender, surge_dir * surge_mag, 0.22, real_launch_vec.y > 4.0)
 
 	var atk_to_def_uh: Vector3 = (-_duel_axis if (defender and is_instance_valid(defender) and bool(defender.get("is_player"))) else _duel_axis)
@@ -2697,8 +2697,8 @@ func _resolve_unblocked_hit(note: Dictionary, zone: Dictionary, custom_popup: St
 		return
 	elif is_v3:
 		var v3_mode: String = "charged_v3_up" if (String(note.get("v3_launch_mode", "BACK")) == "UP" or real_launch_vec.y > 4.0) else "charged_v3_back"
-		if v3_mode == "charged_v3_up" and _last_lore_event_type != MeleeLoreEventScript.LoreEventType.METEOR_SMASH and _lore_ctrl and not bool(_lore_ctrl.get("is_event_active")):
-			var ms_chance_v3: float = float(cfg_uh.melee_meteor_smash_v3_chance) if cfg_uh.get("melee_meteor_smash_v3_chance") != null else 0.75
+		if v3_mode == "charged_v3_up" and _round_unblocked_hits_taken >= 3 and _last_lore_event_type != MeleeLoreEventScript.LoreEventType.METEOR_SMASH and _lore_ctrl and not bool(_lore_ctrl.get("is_event_active")):
+			var ms_chance_v3: float = minf(float(cfg_uh.melee_meteor_smash_v3_chance) if cfg_uh.get("melee_meteor_smash_v3_chance") != null else 0.75, 0.20)
 			var ms_cd_v3: int = int(cfg_uh.melee_lore_event_cooldown_melees) if cfg_uh.get("melee_lore_event_cooldown_melees") != null else 2
 			var atk_ki_v3: float = float(attacker.get("current_ki")) if (attacker and attacker.get("current_ki") != null) else 0.0
 			var ms_ev_v3: int = MeleeLoreEventScript.evaluate_lore_event_trigger({
@@ -2770,7 +2770,7 @@ static func choose_ai_melee_defense(
 	var action: String = "WHIFF"
 	var cursor: float = 0.0
 	if note_kind == "hammer":
-		var vanish_w: float = ((0.20 + zenkai_vanish) * diff_scale) if def_ki >= vanish_cost else 0.0
+		var vanish_w: float = ((0.10 + zenkai_vanish) * diff_scale) if def_ki >= vanish_cost else 0.0
 		if absf(t_diff) > 0.28:
 			vanish_w = 0.0
 		action = "VANISH" if r < vanish_w else "WHIFF"
@@ -2782,13 +2782,19 @@ static func choose_ai_melee_defense(
 		elif r < hand_w + guard_w:
 			action = "GUARD_X"
 	else:
+		var is_v3_kind: bool = note_kind == "v3"
 		var can_parry: bool = absf(t_diff) <= 0.12
 		var can_clash: bool = bp_ratio >= 0.70 and absf(t_diff) <= 0.22
-		var break_w: float = 0.10 * diff_scale
-		var guard_h: float = (0.12 * diff_scale) if def_ki >= guard_cost else 0.0
-		var clash_w: float = (0.08 * diff_scale) if can_clash else 0.0
-		var parry_w: float = ((0.06 + zenkai_parry) * diff_scale) if can_parry else 0.0
-		var vanish_h: float = ((0.07 + zenkai_vanish) * diff_scale) if def_ki >= vanish_cost else 0.0
+		var break_w: float = (0.12 if is_v3_kind else 0.10) * diff_scale
+		var guard_h: float = 0.0
+		if def_ki >= guard_cost:
+			if not is_v3_kind:
+				guard_h = 0.12 * diff_scale
+			elif bp_ratio >= 1.05:
+				guard_h = 0.06 * diff_scale
+		var clash_w: float = ((0.04 if is_v3_kind else 0.08) * diff_scale) if can_clash else 0.0
+		var parry_w: float = (((0.04 if is_v3_kind else 0.06) + zenkai_parry) * diff_scale) if can_parry else 0.0
+		var vanish_h: float = (((0.05 if is_v3_kind else 0.07) + zenkai_vanish) * diff_scale) if def_ki >= vanish_cost else 0.0
 		cursor = break_w
 		if r < cursor:
 			action = "HAND_BLOCK"
@@ -2845,8 +2851,8 @@ func _resolve_ai_defense(note: Dictionary, zone: Dictionary, t_diff: float = 0.0
 	var vanish_cost: float = float(_get_vanish_cost_and_label(defender).get("cost", cfg_ai_d.melee_vanish_cost))
 	var guard_cost: float = float(cfg_ai_d.melee_guard_charged_cost) if (is_charged or is_v3) else float(cfg_ai_d.melee_guard_quick_cost)
 
-	# Onda Kiai de emergencia disponible también para la IA si recibe 2+ golpes limpios con Ki suficiente (máx. 1 por cúpula)
-	if not _explosive_wave_used_this_dome and _round_unblocked_hits_taken >= 2 and def_ki >= kiai_cost and _lore_ctrl and not bool(_lore_ctrl.get("is_event_active")) and randf() < 0.35:
+	# Onda Kiai de emergencia disponible también para la IA si recibe 2+ golpes limpios con Ki suficiente (máx. 1 por cúpula), nunca sobre remates Martillo/V3
+	if not is_hammer and not is_v3 and not _explosive_wave_used_this_dome and _round_unblocked_hits_taken >= 2 and def_ki >= kiai_cost and _lore_ctrl and not bool(_lore_ctrl.get("is_event_active")) and randf() < 0.35:
 		var ew_ai: int = MeleeLoreEventScript.evaluate_lore_event_trigger({
 			"trigger_source": "explosive_wave_input",
 			"def_ki": def_ki,
@@ -5369,7 +5375,7 @@ func _register_hit(zone: Dictionary, ctrl_node: XRController3D, hand_name: Strin
 		is_v3 = false
 		if avail_ki < chg_cost:
 			is_charged = false
-		_spawn_impact_popup(hit_pos, "⚠️ ¡KI INSUFICIENTE PARA V3!", Color(1.0, 0.55, 0.15))
+		_spawn_impact_popup(hit_pos, "⚠️ ¡KI INSUFICIENTE V3 (%d/%d)!" % [int(avail_ki), int(v3_cost)], Color(1.0, 0.55, 0.15))
 	elif is_charged and avail_ki < chg_cost:
 		is_charged = false
 		_spawn_impact_popup(hit_pos, "⚠️ ¡KI INSUFICIENTE PARA CARGADO!", Color(1.0, 0.55, 0.15))
@@ -5513,15 +5519,17 @@ func inject_desktop_zone_strike(zone_id: int, tier: StringName) -> bool:
 	if not ctrl:
 		return false
 
-	# Carga sintética: charged >= 0.50s (no V3 automático; eso sigue siendo hold VR largo)
-	fist_charge_times[hand_idx] = 0.55 if tier == &"charged" else 0.0
-	fist_locked_haptic[hand_idx] = tier == &"charged"
+	var is_v3_tier: bool = tier == &"v3"
+	var is_chg_tier: bool = tier == &"charged" or is_v3_tier
+	fist_charge_times[hand_idx] = 1.15 if is_v3_tier else (0.55 if is_chg_tier else 0.0)
+	fist_locked_haptic[hand_idx] = is_chg_tier
+	fist_v3_locked_haptic[hand_idx] = is_v3_tier
 	is_fist_closed[hand_idx] = true
 	hand_must_retract[hand_idx] = false
 
 	var punch_fwd: Vector3 = -global_transform.basis.z if is_inside_tree() else Vector3.FORWARD
-	var syn_vel: Vector3 = punch_fwd * (3.4 if tier == &"charged" else 2.6) + Vector3.UP * 0.15
-	var stroke: float = 0.34 if tier == &"charged" else 0.28
+	var syn_vel: Vector3 = punch_fwd * (4.0 if is_v3_tier else (3.4 if is_chg_tier else 2.6)) + Vector3.UP * (0.35 if (is_v3_tier and z_id == 0) else 0.15)
+	var stroke: float = 0.40 if is_v3_tier else (0.34 if is_chg_tier else 0.28)
 	_register_hit(zone, ctrl, "LeftHand" if hand_idx == 0 else "RightHand", hand_idx, syn_vel, syn_vel.length(), stroke)
 	CombatActionBus.emit_action(CombatActionBus.PUNCH, {"zone_id": z_id, "tier": String(tier), "desktop": true})
 	return true
@@ -5636,16 +5644,11 @@ func _check_hammer_finisher() -> bool:
 			AudioActionManager.play_action("common.melee_hit_heavy", audio_player)
 		_pulse_player_both_hands(175.0, 0.72, 0.12)
 		emit_signal("target_hit", hits.size(), "Martillazo DBZ", hammer_pos, true, 4.5)
-		var atk_ki_hm: float = float(attacker.get("current_ki")) if (attacker and attacker.get("current_ki") != null) else 50.0
-		var min_q_hm: float = float(cfg_hm.melee_quick_cost) if cfg_hm.get("melee_quick_cost") != null else 3.0
-		if current_attack_step >= max_allowed_hits or maxf(atk_ki_hm - _declared_ki_reserved, 0.0) < min_q_hm:
-			var msg_hm: String = "🔨 ¡MARTILLAZO DBZ LISTO!"
-			if current_attack_step >= max_allowed_hits and hits.size() >= max_allowed_hits:
-				_declared_full_combo = true
-				msg_hm = "🔨 ¡MARTILLAZO + COMBO REGISTRADO!"
-			_begin_phase_transition("start_defense", 0.50, msg_hm, Color(0.95, 0.35, 1.0))
-		else:
-			_update_sequential_target_highlights()
+		var msg_hm: String = "🔨 ¡MARTILLAZO DBZ LISTO!"
+		if current_attack_step >= max_allowed_hits and hits.size() >= max_allowed_hits:
+			_declared_full_combo = true
+			msg_hm = "🔨 ¡MARTILLAZO + COMBO REGISTRADO!"
+		_begin_phase_transition("start_defense", 0.50, msg_hm, Color(0.95, 0.35, 1.0))
 		return true
 
 	return false
