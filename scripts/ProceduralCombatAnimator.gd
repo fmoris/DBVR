@@ -17,10 +17,25 @@ extends RefCounted
 ## 16. Estampado contra muralla/risco (Wall-Stick previo al desplome Ragdoll)
 ## 18. Reincorporación (Kip-Up) tras Ragdoll en suelo/pilares
 
+const NATIVE_GOKU_LIB_PATH: String = "res://assets/animations/zenkai/goku_zenkai_anims.res"
+const NATIVE_VEGETA_LIB_PATH: String = "res://assets/animations/zenkai/vegeta_zenkai_anims.res"
+
+static var _native_lib_cache: Dictionary = {}
+
 var skeleton: Skeleton3D = null
 var character_instance: Node3D = null
-var enabled: bool = true
+var enabled: bool = true:
+	set(value):
+		enabled = value
+		if not enabled and native_anim_player != null and is_instance_valid(native_anim_player):
+			native_anim_player.stop()
 var is_vegeta_char: bool = false
+var use_native_zenkai_anims: bool = true
+var native_anim_player: AnimationPlayer = null
+var _native_current_clip: String = ""
+var _native_action_nonce: int = 0
+var _native_played_nonce: int = -1
+var _native_super_fire_elapsed: float = 0.0
 var zenkai_anim_loader: ZenkaiAnimationLoader = null
 var zenkai_overlay_weight: float = 0.45
 var use_pure_zenkai_spa: bool = false
@@ -169,9 +184,47 @@ func setup(p_skeleton: Skeleton3D, p_character: Node3D) -> void:
 	else:
 		zenkai_anim_loader.load_default_for_character(is_vegeta_char, active_form)
 
-	print("[ProceduralCombatAnimator] Configurado para %s. Huesos mapeados: %d/%d" % [
-		character_instance.name, bone_indices.size(), TARGET_BONES.size()
+	_setup_native_zenkai_player()
+
+	print("[ProceduralCombatAnimator] Configurado para %s. Huesos mapeados: %d/%d | Nativo 48-SPA: %s" % [
+		character_instance.name,
+		bone_indices.size(),
+		TARGET_BONES.size(),
+		"ON" if native_anim_player != null else "OFF"
 	])
+
+
+func _setup_native_zenkai_player() -> void:
+	native_anim_player = null
+	_native_current_clip = ""
+	_native_played_nonce = -1
+	if not use_native_zenkai_anims or skeleton == null or not is_instance_valid(skeleton):
+		return
+	if skeleton.find_bone("RESERVE") == -1 or skeleton.find_bone("WAIST") == -1:
+		return
+
+	var lib_path: String = NATIVE_VEGETA_LIB_PATH if is_vegeta_char else NATIVE_GOKU_LIB_PATH
+	var lib: AnimationLibrary = _native_lib_cache.get(lib_path, null) as AnimationLibrary
+	if lib == null and ResourceLoader.exists(lib_path):
+		lib = load(lib_path) as AnimationLibrary
+		if lib != null:
+			_native_lib_cache[lib_path] = lib
+	if lib == null:
+		return
+
+	var host_parent: Node = skeleton.get_parent()
+	if host_parent == null or not is_instance_valid(host_parent):
+		return
+	var existing: Node = host_parent.get_node_or_null("ZenkaiNativeAnimPlayer")
+	if existing != null and is_instance_valid(existing):
+		existing.queue_free()
+
+	var ap := AnimationPlayer.new()
+	ap.name = "ZenkaiNativeAnimPlayer"
+	host_parent.add_child(ap)
+	ap.root_node = ap.get_path_to(skeleton)
+	ap.add_animation_library(&"zenkai", lib)
+	native_anim_player = ap
 
 
 func set_transformation_form(form_name: String, custom_library_path: String = "") -> void:
@@ -203,6 +256,7 @@ func trigger_hit_flinch(intensity: float, hit_dir: Vector3) -> void:
 	hit_flinch_intensity = clampf(intensity, 0.2, 1.4)
 	hit_flinch_direction = hit_dir.normalized() if hit_dir.length_squared() > 0.01 else Vector3.BACK
 	hit_flinch_timer = 0.35
+	_native_action_nonce += 1
 
 
 func set_super_pose(tech_name: String, phase: int) -> void:
@@ -211,13 +265,18 @@ func set_super_pose(tech_name: String, phase: int) -> void:
 		active_super_tech = ""
 		active_super_phase = 0
 		super_fire_hold_timer = 0.0
+		_native_super_fire_elapsed = 0.0
 		return
 
-	if "kamehameha" in t_low:
+	if "explosion" in t_low:
+		active_super_tech = "final_explosion"
+	elif "super" in t_low and "kame" in t_low:
+		active_super_tech = "super_kamehameha"
+	elif "kamehameha" in t_low:
 		active_super_tech = "kamehameha"
 	elif "galick" in t_low:
 		active_super_tech = "galick_ho"
-	elif "final" in t_low:
+	elif "final" in t_low or "gamma" in t_low:
 		active_super_tech = "final_flash"
 	elif "big" in t_low:
 		active_super_tech = "big_bang"
@@ -226,9 +285,15 @@ func set_super_pose(tech_name: String, phase: int) -> void:
 	else:
 		active_super_tech = "kamehameha"
 
+	var prev_phase: int = active_super_phase
 	active_super_phase = phase
 	if phase == 2:
 		super_fire_hold_timer = 1.35
+		if prev_phase != 2:
+			_native_super_fire_elapsed = 0.0
+			_native_action_nonce += 1
+	else:
+		_native_super_fire_elapsed = 0.0
 
 
 func set_ki_recharge_phase(phase: int) -> void:
@@ -237,16 +302,18 @@ func set_ki_recharge_phase(phase: int) -> void:
 
 func trigger_transformation_roar() -> void:
 	transform_roar_timer = 0.85
+	_native_action_nonce += 1
 
 
 func trigger_ki_blast_shot(hand_side: int) -> void:
 	ki_blast_hand = hand_side % 2
-	ki_blast_anim_timer = 0.22
+	ki_blast_anim_timer = 0.24
+	_native_action_nonce += 1
 
 
 func trigger_melee_strike(strike_type: int = -1) -> void:
 	if strike_type < 0:
-		melee_anim_type = melee_combo_counter % 4
+		melee_anim_type = melee_combo_counter % 5
 		melee_combo_counter += 1
 	else:
 		melee_anim_type = clampi(strike_type, 0, 5)
@@ -255,8 +322,9 @@ func trigger_melee_strike(strike_type: int = -1) -> void:
 	elif melee_anim_type == 4:
 		melee_anim_duration = 0.38
 	else:
-		melee_anim_duration = 0.24
+		melee_anim_duration = 0.26
 	melee_anim_timer = melee_anim_duration
+	_native_action_nonce += 1
 
 
 var melee_block_timer: float = 0.0
@@ -265,11 +333,13 @@ var melee_block_type: int = 0
 func trigger_melee_block(block_type: int = 0, duration: float = 0.28) -> void:
 	melee_block_type = clampi(block_type, 0, 3)
 	melee_block_timer = maxf(duration, 0.1)
+	_native_action_nonce += 1
 
 
 func trigger_getup_recovery(duration: float = 0.45) -> void:
 	getup_recovery_duration = maxf(duration, 0.15)
 	getup_recovery_timer = getup_recovery_duration
+	_native_action_nonce += 1
 
 
 func update(delta: float, target_look_pos: Vector3, is_charging_ki: bool, is_blocking: bool, is_flying: bool) -> void:
@@ -301,8 +371,13 @@ func update(delta: float, target_look_pos: Vector3, is_charging_ki: bool, is_blo
 	# 2. Resolver estado físico en tiempo real sin alocar memoria
 	_resolve_frame_states(delta, is_charging_ki, is_blocking, is_flying)
 
-	# 3. Aplicar animación corporal completa sobre los 18 huesos
+	# 3. Aplicar animación corporal completa
 	_apply_body_hover_and_trajectory(delta)
+	if use_native_zenkai_anims and native_anim_player != null and is_instance_valid(native_anim_player) and not use_pure_zenkai_spa:
+		_update_native_zenkai_playback(delta)
+		return
+	if native_anim_player != null and is_instance_valid(native_anim_player) and native_anim_player.is_playing():
+		native_anim_player.stop()
 	if use_pure_zenkai_spa and zenkai_anim_loader != null:
 		var z_clip: String = spa_forced_clip if not spa_forced_clip.is_empty() else _get_active_zenkai_clip_name()
 		if not z_clip.is_empty() and zenkai_anim_loader.has_clip(z_clip):
@@ -313,6 +388,115 @@ func update(delta: float, target_look_pos: Vector3, is_charging_ki: bool, is_blo
 	_apply_legs_pose(delta)
 	_apply_look_at(delta, target_look_pos)
 	_apply_arms_pose(delta)
+
+
+func _resolve_native_clip_id() -> String:
+	if _st_is_launching_air:
+		return "blow_spiral"
+	if _st_is_wall_stuck or _st_is_airborne_stunned:
+		return "damage_heavy"
+	if _st_is_getup:
+		return "recover_kipup"
+	if _st_is_transforming:
+		if _st_transform_u < 0.35:
+			return "transform_in"
+		if _st_transform_u < 0.72:
+			return "transform_loop"
+		return "transform_out"
+	if _st_is_guard_broken:
+		return "guard_break"
+	if hit_flinch_timer > 0.0:
+		return "damage_heavy" if hit_flinch_intensity >= 0.75 else "damage_light"
+	if _st_super_phase == 2:
+		if _st_super_tech == "final_explosion":
+			return "zenkai_burst_out"
+		if _st_super_tech == "genkidama" or _st_super_tech == "big_bang":
+			return "super2_fire"
+		if _st_super_tech == "super_kamehameha" or _st_super_tech == "final_flash":
+			return "super3_loop" if _native_super_fire_elapsed >= 0.55 else "super3_fire"
+		return "super1_loop" if _native_super_fire_elapsed >= 0.55 else "super1_fire"
+	if _st_super_phase == 1:
+		if _st_super_tech == "final_explosion":
+			return "zenkai_burst_in"
+		if _st_super_tech == "genkidama" or _st_super_tech == "big_bang":
+			return "super2_charge"
+		if _st_super_tech == "super_kamehameha" or _st_super_tech == "final_flash":
+			return "super3_charge"
+		return "super1_charge"
+	if _st_is_melee_active:
+		match melee_anim_type:
+			0: return "rush_1"
+			1: return "rush_2"
+			2: return "rush_3"
+			3: return "rush_4"
+			4: return "rush_5"
+			_: return "heavy_smash"
+	if melee_block_timer > 0.0:
+		match melee_block_type:
+			1: return "guard_active"
+			2: return "repel_left"
+			3: return "repel_right"
+			_: return "guard_passive"
+	if _st_is_ki_blast:
+		return "ki_blast_left" if ki_blast_hand == 0 else "ki_blast_right"
+	if _st_is_blocking:
+		return "guard_passive"
+	if _st_ki_phase == 1:
+		return "ki_charge_in"
+	if _st_ki_phase >= 2:
+		return "ki_charge_loop"
+	if _st_is_flying:
+		if _st_air_speed > 14.0:
+			return "burst_dash_loop"
+		if _st_air_speed > 3.5:
+			return "dash_fly_loop"
+		return "idle_fly"
+	if character_instance != null and is_instance_valid(character_instance) and character_instance.position.y > 0.65:
+		return "idle_fly"
+	return "idle_ground"
+
+
+func _update_native_zenkai_playback(delta: float) -> void:
+	if _st_super_phase == 2:
+		_native_super_fire_elapsed += delta
+	else:
+		_native_super_fire_elapsed = 0.0
+
+	var target_clip: String = _resolve_native_clip_id()
+	var need_retrigger: bool = (_native_played_nonce != _native_action_nonce) and (
+		_st_is_melee_active or _st_is_ki_blast or hit_flinch_timer > 0.0 or melee_block_timer > 0.0 or _st_is_getup
+	)
+
+	if target_clip != _native_current_clip or need_retrigger:
+		var full_name := StringName("zenkai/" + target_clip)
+		if native_anim_player.has_animation(full_name):
+			var is_snappy: bool = (
+				target_clip.begins_with("rush_")
+				or target_clip == "heavy_smash"
+				or target_clip.begins_with("ki_blast_")
+				or target_clip.begins_with("repel_")
+				or target_clip.begins_with("damage_")
+			)
+			var blend_sec: float = 0.05 if is_snappy else 0.14
+			var speed: float = 1.0
+			if target_clip.begins_with("rush_") or target_clip.begins_with("ki_blast_"):
+				speed = 1.25
+			elif target_clip == "damage_light":
+				speed = 1.2
+			native_anim_player.speed_scale = speed
+			if target_clip == _native_current_clip and need_retrigger:
+				native_anim_player.play(full_name, 0.03)
+				native_anim_player.seek(0.0, true)
+			else:
+				native_anim_player.play(full_name, blend_sec)
+			_native_current_clip = target_clip
+			_native_played_nonce = _native_action_nonce
+	elif not native_anim_player.is_playing() and _st_ki_phase == 1:
+		var loop_name := &"zenkai/ki_charge_loop"
+		if native_anim_player.has_animation(loop_name):
+			native_anim_player.speed_scale = 1.0
+			native_anim_player.play(loop_name, 0.10)
+			_native_current_clip = "ki_charge_loop"
 
 
 func _resolve_frame_states(delta: float, is_charging_ki: bool, is_blocking: bool, is_flying: bool) -> void:
@@ -400,7 +584,14 @@ func _apply_body_hover_and_trajectory(delta: float) -> void:
 	var target_rot_x: float = 0.0
 	var target_rot_z: float = 0.0
 
-	if _st_is_wall_stuck:
+	if use_native_zenkai_anims and native_anim_player != null and is_instance_valid(native_anim_player) and not use_pure_zenkai_spa:
+		if _st_is_wall_stuck:
+			target_pos_y = -0.10 * _st_wall_stick_ratio
+		elif _st_is_launching_air:
+			target_rot_z = airborne_roll_angle
+		elif character_instance.position.y > 0.65 and not _st_is_flying:
+			target_pos_y = sin(anim_time * 2.4) * 0.045
+	elif _st_is_wall_stuck:
 		target_pos_y = -0.12 * _st_wall_stick_ratio
 	elif _st_is_launching_air:
 		target_rot_x = deg_to_rad(-48.0)
@@ -1223,6 +1414,18 @@ func _map_calibrated_spa_bone(bone_alias: String, rest_q: Quaternion, spa_q: Qua
 
 
 func get_spa_debug_summary() -> String:
+	if use_native_zenkai_anims and native_anim_player != null and is_instance_valid(native_anim_player) and not use_pure_zenkai_spa:
+		var rig_name: String = "Vegeta" if is_vegeta_char else "Goku"
+		var pos_s: float = native_anim_player.current_animation_position if native_anim_player.is_playing() else 0.0
+		var len_s: float = native_anim_player.current_animation_length if native_anim_player.is_playing() else 0.0
+		return "COMBATE NATIVO 48-SPA (%s)\nClip activo: %s (%.2fs / %.2fs)\nSpeed: %.2fx | Playing: %s" % [
+			rig_name,
+			_native_current_clip,
+			pos_s,
+			len_s,
+			native_anim_player.speed_scale,
+			"ON" if native_anim_player.is_playing() else "END"
+		]
 	var clip: String = spa_forced_clip if not spa_forced_clip.is_empty() else _get_active_zenkai_clip_name()
 	var u: float = spa_forced_u if spa_forced_u >= 0.0 else _get_active_zenkai_clip_u()
 	var comp_names: Array[String] = ["0:rest*spa", "1:spa*rest", "2:rest*inv", "3:direct", "4:calibrado"]
