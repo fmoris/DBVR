@@ -21,6 +21,7 @@ Gestionar la precarga O(1) de sonidos, bancos de voces reales de Goku y Vegeta d
 ## Invariantes Críticas
 - Todos los streams deben precachearse al inicio (`62 acciones / 178+ streams`) sin cargar archivos desde disco durante el combate.
 - `AudioStreamPlayer3D` temporales siempre deben conectarse a `finished.connect(queue_free)`.
+- **Contrato Audio ↔ Animaciones `.spa`:** el mapeo 1 a 1 de `sfx_action_id` y `voice_action_id` contra las 62 acciones de `audio_actions.json` (más 4 acciones opcionales de pulido: `common.guard_break`, `common.repel_ki`, `common.recover_kipup`, `vegeta.final_explosion`) vive en `assets/animations/zenkai/ANIMATIONS_CATALOG.md`.
 
 ## Gate de Verificación
 ```powershell

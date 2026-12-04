@@ -3,6 +3,68 @@ class_name ZenkaiShowcaseViewer
 
 const ZenkaiAuraShader = preload("res://shaders/zenkai_aura.gdshader")
 const KiBeamShader = preload("res://shaders/ki_beam.gdshader")
+const ZENKAI_GOKU_LIB_PATH: String = "res://assets/animations/zenkai/goku_zenkai_anims.res"
+const ZENKAI_VEGETA_LIB_PATH: String = "res://assets/animations/zenkai/vegeta_zenkai_anims.res"
+
+const SPA_CATALOG_CLIPS: Array[Dictionary] = [
+	{"id": "idle_ground", "label": "[1] Idle Suelo (Loop)"},
+	{"id": "idle_fly", "label": "[1] Idle Vuelo (Loop)"},
+	{"id": "ki_charge_in", "label": "[1] Carga Ki Inicio"},
+	{"id": "ki_charge_loop", "label": "[1] Carga Ki (Loop)"},
+	{"id": "ki_charge_out", "label": "[1] Carga Ki Fin"},
+	{"id": "dash_in", "label": "[1] Dash Suelo Inicio"},
+	{"id": "dash_fly_loop", "label": "[1] Dash Vuelo (Loop)"},
+	{"id": "burst_dash_in", "label": "[1] Burst Dash Inicio"},
+	{"id": "burst_dash_loop", "label": "[1] Burst Dash (Loop)"},
+	{"id": "burst_dash_out", "label": "[1] Burst Dash Freno"},
+	{"id": "rush_1", "label": "[2] Melee Rush 1"},
+	{"id": "rush_2", "label": "[2] Melee Rush 2"},
+	{"id": "rush_3", "label": "[2] Melee Rush 3"},
+	{"id": "rush_4", "label": "[2] Melee Rush 4"},
+	{"id": "rush_5", "label": "[2] Melee Rush 5"},
+	{"id": "heavy_smash", "label": "[2] Heavy Smash"},
+	{"id": "guard_passive", "label": "[2] Guardia Pasiva (Loop)"},
+	{"id": "guard_active", "label": "[2] Guardia Activa (Loop)"},
+	{"id": "guard_break", "label": "[2] Guard Break"},
+	{"id": "repel_left", "label": "[2] Desvío Izq"},
+	{"id": "repel_right", "label": "[2] Desvío Der"},
+	{"id": "damage_light", "label": "[2] Daño Ligero"},
+	{"id": "damage_heavy", "label": "[2] Daño Pesado"},
+	{"id": "blow_spiral", "label": "[2] Lanzado Espiral (Loop)"},
+	{"id": "recover_kipup", "label": "[2] Recuperación Aérea"},
+	{"id": "ki_blast_left", "label": "[3] Ki Blast Izq"},
+	{"id": "ki_blast_right", "label": "[3] Ki Blast Der"},
+	{"id": "super1_in", "label": "[3] Super1 (Kame/Galick) In"},
+	{"id": "super1_charge", "label": "[3] Super1 Carga (Loop)"},
+	{"id": "super1_fire", "label": "[3] Super1 Disparo"},
+	{"id": "super1_loop", "label": "[3] Super1 Sostén (Loop)"},
+	{"id": "super1_out", "label": "[3] Super1 Out"},
+	{"id": "super2_in", "label": "[3] Super2 (Genki/BBA) In"},
+	{"id": "super2_charge", "label": "[3] Super2 Carga (Loop)"},
+	{"id": "super2_fire", "label": "[3] Super2 Disparo"},
+	{"id": "super2_out", "label": "[3] Super2 Out"},
+	{"id": "super3_in", "label": "[3] Super3 (SKame/FF) In"},
+	{"id": "super3_charge", "label": "[3] Super3 Carga (Loop)"},
+	{"id": "super3_fire", "label": "[3] Super3 Disparo"},
+	{"id": "super3_loop", "label": "[3] Super3 Sostén (Loop)"},
+	{"id": "super3_out", "label": "[3] Super3 Out"},
+	{"id": "transform_in", "label": "[4] Transformación In"},
+	{"id": "transform_loop", "label": "[4] Transformación (Loop)"},
+	{"id": "transform_out", "label": "[4] Transformación Out"},
+	{"id": "zenkai_burst_in", "label": "[4] Zenkai / FinalExp In"},
+	{"id": "zenkai_burst_out", "label": "[4] Zenkai / FinalExp Out"},
+	{"id": "kaioken_in", "label": "[4] Kaioken / Orgullo"},
+	{"id": "teleport_vanish", "label": "[4] Teletransporte"},
+]
+
+const SPA_QUICK_CLIPS: Array[Dictionary] = [
+	{"id": "idle_ground", "label": "Idle Suelo"},
+	{"id": "ki_charge_loop", "label": "Carga Ki"},
+	{"id": "rush_1", "label": "Rush 1"},
+	{"id": "guard_active", "label": "Guardia"},
+	{"id": "super1_fire", "label": "Kame / Galick"},
+	{"id": "super3_fire", "label": "SKame / FF"},
+]
 
 const FORM_PRESETS: Array[Dictionary] = [
 	{"label": "Goku Base", "char_res": "res://resources/goku_zenkai.tres", "form": "", "color": Color(0.75, 0.92, 1.0, 0.85), "lightning": false},
@@ -45,10 +107,16 @@ var _current_color: Color = Color(0.75, 0.92, 1.0, 0.90)
 var _status_label: Label = null
 var _debug_hud_label: Label = null
 var _mode_btn: Button = null
-# 0 = Calibrado, 1 = SPA Puro, 2 = Manual / Poses Prueba
+# 0 = Calibrado, 1 = SPA Nativo (48 clips), 2 = Manual / Poses Prueba
 var _anim_mode: int = 0
 var _frame_paused: bool = false
 var _frame_slider: HSlider = null
+var _spa_lib_goku: AnimationLibrary = null
+var _spa_lib_vegeta: AnimationLibrary = null
+var _spa_poc_player: AnimationPlayer = null
+var _spa_poc_clip: String = "idle_ground"
+var _spa_clip_selector: OptionButton = null
+var _active_preset_label: String = ""
 
 # Editor manual de huesos (grados Euler por alias de hueso)
 var _manual_eulers: Dictionary = {}
@@ -155,13 +223,20 @@ func _process(delta: float) -> void:
 		return
 
 	var anim: ProceduralCombatAnimator = _fighter.procedural_animator
-	if _anim_mode == 2:
+	if _anim_mode == 1:
+		anim.enabled = false
+		_update_spa_poc_playback()
+	elif _anim_mode == 2:
+		anim.enabled = false
+		_stop_spa_poc_player(false)
 		_apply_manual_pose(anim)
 		if _debug_hud_label != null:
 			_debug_hud_label.text = _get_manual_debug_summary()
 	else:
+		anim.enabled = true
+		_stop_spa_poc_player(false)
 		var look_target: Vector3 = _fighter.global_position + Vector3(0.0, 1.45, 4.0)
-		anim.use_pure_zenkai_spa = (_anim_mode == 1)
+		anim.use_pure_zenkai_spa = false
 		if _frame_paused and _frame_slider != null:
 			anim.spa_forced_u = float(_frame_slider.value)
 		else:
@@ -240,6 +315,7 @@ func _load_preset(idx: int) -> void:
 
 	_current_color = preset["color"]
 	_state_lightning = bool(preset["lightning"])
+	_active_preset_label = String(preset["label"])
 	var form_name: String = String(preset["form"])
 	if not form_name.is_empty() and _fighter.character_data:
 		for tr in _fighter.character_data.transformations:
@@ -251,7 +327,130 @@ func _load_preset(idx: int) -> void:
 					_fighter.procedural_animator.reload_zenkai_animations(tr.form_name, String(tr.anim_library_path))
 				break
 
-	_set_status("Personaje: %s | Arrastra mouse para rotar, rueda para zoom" % String(preset["label"]))
+	_setup_spa_poc_player()
+	if _anim_mode == 1:
+		_play_spa_poc_clip(_spa_poc_clip)
+	else:
+		_set_status("Personaje: %s | Arrastra mouse para rotar, rueda para zoom" % _active_preset_label)
+
+
+func _get_active_spa_lib() -> AnimationLibrary:
+	var is_veg: bool = _active_preset_label.contains("Vegeta")
+	if is_veg:
+		if _spa_lib_vegeta == null and ResourceLoader.exists(ZENKAI_VEGETA_LIB_PATH):
+			_spa_lib_vegeta = load(ZENKAI_VEGETA_LIB_PATH) as AnimationLibrary
+		return _spa_lib_vegeta
+	if _spa_lib_goku == null and ResourceLoader.exists(ZENKAI_GOKU_LIB_PATH):
+		_spa_lib_goku = load(ZENKAI_GOKU_LIB_PATH) as AnimationLibrary
+	return _spa_lib_goku
+
+
+func _setup_spa_poc_player() -> void:
+	_spa_poc_player = null
+	if _fighter == null or not is_instance_valid(_fighter):
+		return
+	var lib: AnimationLibrary = _get_active_spa_lib()
+	if lib == null:
+		return
+	var skel: Skeleton3D = _fighter.procedural_animator.skeleton if _fighter.procedural_animator else null
+	if skel == null or not is_instance_valid(skel):
+		return
+	var ap := AnimationPlayer.new()
+	ap.name = "ZenkaiSpaPlayer"
+	_fighter.add_child(ap)
+	ap.root_node = ap.get_path_to(skel)
+	ap.add_animation_library(&"zenkai", lib)
+	_spa_poc_player = ap
+
+
+func _stop_spa_poc_player(reset_poses: bool) -> void:
+	if _spa_poc_player != null and is_instance_valid(_spa_poc_player) and _spa_poc_player.is_playing():
+		_spa_poc_player.stop()
+	if reset_poses and _fighter != null and is_instance_valid(_fighter) and _fighter.procedural_animator != null:
+		var skel: Skeleton3D = _fighter.procedural_animator.skeleton
+		if skel != null and is_instance_valid(skel):
+			skel.reset_bone_poses()
+
+
+func _find_spa_clip_index(clip_id: String) -> int:
+	for i in range(SPA_CATALOG_CLIPS.size()):
+		if String(SPA_CATALOG_CLIPS[i]["id"]) == clip_id:
+			return i
+	return 0
+
+
+func _play_spa_poc_clip(clip_id: String) -> void:
+	_spa_poc_clip = clip_id
+	_anim_mode = 1
+	_frame_paused = false
+	if _mode_btn != null:
+		_mode_btn.text = "Modo: 1 SPA Nativo (48 clips)"
+	if _spa_clip_selector != null:
+		var idx: int = _find_spa_clip_index(clip_id)
+		if _spa_clip_selector.selected != idx:
+			_spa_clip_selector.select(idx)
+	if _fighter != null and is_instance_valid(_fighter) and _fighter.procedural_animator != null:
+		_fighter.procedural_animator.enabled = false
+		var skel: Skeleton3D = _fighter.procedural_animator.skeleton
+		if skel != null and is_instance_valid(skel):
+			skel.reset_bone_poses()
+	if _spa_poc_player == null or not is_instance_valid(_spa_poc_player):
+		_setup_spa_poc_player()
+	if _spa_poc_player != null and is_instance_valid(_spa_poc_player):
+		var full_name: String = "zenkai/" + clip_id
+		if _spa_poc_player.has_animation(full_name):
+			_spa_poc_player.speed_scale = 1.0
+			_spa_poc_player.play(full_name)
+			_spa_poc_player.seek(0.0, true)
+			var rig_tag: String = "Vegeta" if _active_preset_label.contains("Vegeta") else "Goku"
+			_set_status("SPA Nativo (%s): %s [%d/48]" % [rig_tag, clip_id, _find_spa_clip_index(clip_id) + 1])
+		else:
+			_set_status("Clip SPA no encontrado: " + clip_id)
+
+
+func _step_spa_clip(delta_idx: int) -> void:
+	var cur: int = _find_spa_clip_index(_spa_poc_clip)
+	var next_idx: int = posmod(cur + delta_idx, SPA_CATALOG_CLIPS.size())
+	_play_spa_poc_clip(String(SPA_CATALOG_CLIPS[next_idx]["id"]))
+
+
+func _update_spa_poc_playback() -> void:
+	if _spa_poc_player == null or not is_instance_valid(_spa_poc_player):
+		_setup_spa_poc_player()
+	if _spa_poc_player == null or not is_instance_valid(_spa_poc_player):
+		if _debug_hud_label != null:
+			_debug_hud_label.text = "SPA NATIVO: falta goku/vegeta_zenkai_anims.res"
+		return
+	var full_name: String = "zenkai/" + _spa_poc_clip
+	if not _spa_poc_player.has_animation(full_name):
+		return
+	var anim_res: Animation = _spa_poc_player.get_animation(full_name)
+	var clip_len: float = maxf(anim_res.length, 0.001)
+	if _frame_paused:
+		_spa_poc_player.speed_scale = 0.0
+		if _spa_poc_player.current_animation != full_name:
+			_spa_poc_player.play(full_name)
+		if _frame_slider != null:
+			_spa_poc_player.seek(clampf(float(_frame_slider.value), 0.0, 1.0) * clip_len, true)
+	else:
+		_spa_poc_player.speed_scale = 1.0
+		if _spa_poc_player.current_animation != full_name and not _spa_poc_player.is_playing():
+			_spa_poc_player.play(full_name)
+		if _frame_slider != null and _spa_poc_player.is_playing():
+			_frame_slider.set_value_no_signal(clampf(_spa_poc_player.current_animation_position / clip_len, 0.0, 1.0))
+	if _debug_hud_label != null:
+		var pos_s: float = _spa_poc_player.current_animation_position if _spa_poc_player.assigned_animation == full_name else 0.0
+		var rig_tag: String = "Vegeta" if _active_preset_label.contains("Vegeta") else "Goku"
+		var idx: int = _find_spa_clip_index(_spa_poc_clip) + 1
+		_debug_hud_label.text = "SPA NATIVO (%s) | [%d/48]\nClip: %s | %.2fs / %.2fs\nTracks: %d | Loop: %s" % [
+			rig_tag,
+			idx,
+			_spa_poc_clip,
+			pos_s,
+			clip_len,
+			anim_res.get_track_count(),
+			"ON" if anim_res.loop_mode != Animation.LOOP_NONE else "OFF"
+		]
 
 
 func _set_status(msg: String) -> void:
@@ -347,16 +546,50 @@ func _build_ui() -> void:
 
 	left_vb.add_child(HSeparator.new())
 
-	# 2. Selector de Modo + Calibración SPA
+	# 2. Selector de Modo + SPA Nativo (48 clips Goku / Vegeta)
 	_mode_btn = Button.new()
 	_mode_btn.text = "Modo: 0 Calibrado (Seguro)"
 	_mode_btn.pressed.connect(func() -> void:
 		_anim_mode = (_anim_mode + 1) % 3
-		var names: Array[String] = ["0 Calibrado (Seguro)", "1 SPA Puro (Debug)", "2 Manual / Poses Prueba"]
+		var names: Array[String] = ["0 Calibrado (Seguro)", "1 SPA Nativo (48 clips)", "2 Manual / Poses Prueba"]
 		_mode_btn.text = "Modo: " + names[_anim_mode]
-		_set_status("Cambiado a " + _mode_btn.text)
+		if _anim_mode == 1:
+			_play_spa_poc_clip(_spa_poc_clip)
+		else:
+			_stop_spa_poc_player(true)
+			_set_status("Cambiado a " + _mode_btn.text)
 	)
 	left_vb.add_child(_mode_btn)
+
+	var spa_poc_hdr := Label.new()
+	spa_poc_hdr.text = "=== SPA NATIVO (48 CLIPS GOKU / VEGETA) ==="
+	spa_poc_hdr.add_theme_color_override("font_color", Color(0.55, 0.92, 1.0))
+	left_vb.add_child(spa_poc_hdr)
+
+	_spa_clip_selector = OptionButton.new()
+	for i in range(SPA_CATALOG_CLIPS.size()):
+		_spa_clip_selector.add_item("%02d %s" % [i + 1, String(SPA_CATALOG_CLIPS[i]["label"])], i)
+	_spa_clip_selector.item_selected.connect(func(idx: int) -> void:
+		if idx >= 0 and idx < SPA_CATALOG_CLIPS.size():
+			_play_spa_poc_clip(String(SPA_CATALOG_CLIPS[idx]["id"]))
+	)
+	left_vb.add_child(_spa_clip_selector)
+
+	var spa_nav := HBoxContainer.new()
+	left_vb.add_child(spa_nav)
+	_add_cal_toggle(spa_nav, "◀ Ant", func(_b: Button) -> void: _step_spa_clip(-1))
+	_add_cal_toggle(spa_nav, "↻ Replay", func(_b: Button) -> void: _play_spa_poc_clip(_spa_poc_clip))
+	_add_cal_toggle(spa_nav, "Sig ▶", func(_b: Button) -> void: _step_spa_clip(1))
+
+	var spa_poc_grid := GridContainer.new()
+	spa_poc_grid.columns = 2
+	left_vb.add_child(spa_poc_grid)
+	for clip_info in SPA_QUICK_CLIPS:
+		var cid: String = String(clip_info["id"])
+		var clbl: String = String(clip_info["label"])
+		_add_grid_btn(spa_poc_grid, clbl, func() -> void:
+			_play_spa_poc_clip(cid)
+		)
 
 	var comp_btn := Button.new()
 	comp_btn.text = "SPA Comp: 4 (calibrado)"
@@ -799,14 +1032,16 @@ func _add_anim_btn(parent: VBoxContainer, label: String, cb: Callable) -> void:
 
 
 func _reset_anim_flags() -> void:
-	if _anim_mode == 2:
-		_anim_mode = 1
+	if _anim_mode != 0:
+		_anim_mode = 0
+		_stop_spa_poc_player(true)
 		if _mode_btn:
-			_mode_btn.text = "Modo: 1 SPA Puro (Debug)"
+			_mode_btn.text = "Modo: 0 Calibrado (Seguro)"
 	_state_charging_ki = false
 	_state_blocking = false
 	_state_flying = false
 	if _fighter and _fighter.procedural_animator:
+		_fighter.procedural_animator.enabled = true
 		_fighter.procedural_animator.set_super_pose("", 0)
 		_fighter.procedural_animator.set_ki_recharge_phase(0)
 
