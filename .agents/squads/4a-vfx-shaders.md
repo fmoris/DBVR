@@ -28,6 +28,7 @@ Diseñar, optimizar y mantener todos los efectos visuales 100% Zenkai Battle Roy
 - Validar visualmente todo cambio de VFX en `zenkai_showcase.tscn` antes de compilar APK.
 - Aura Ki de ambos peleadores (jugador y contrincante) calibrada con `DEFAULT_AURA_OPACITY_MULT = 0.24`, `DEFAULT_AURA_FLAME_ALPHA_MULT = 0.11` y `DEFAULT_AURA_LIGHTNING_ALPHA_MULT = 0.43`; `aura_fp_center_clear = 1.00` solo para el jugador en 1ra persona VR (`0.0` para el rival), sin `AuraGroundRing` en el piso.
 - Texturas de aura Zenkai (`aura_vertical_streaks.png`, `aura_flame_band.png`, `aura_v_flame_white.png`, `aura_radial_spikes.png`) tienen `RGB=255` uniforme y codifican la máscara en el canal Alpha: los shaders deben muestrear `tex.r * tex.a` (nunca `.r` solo).
+- **Contrato VFX ↔ Animaciones `.spa`:** los efectos y sockets de hueso (`EFFECT_L`, `EFFECT_R`, `WRIST_L+WRIST_R`, `WAIST`, `HEAD`, `Ground`) para los 48 clips de Goku y Vegeta están definidos en `assets/animations/zenkai/ANIMATIONS_CATALOG.md`; al migrar al combate real, anclar VFX por socket del `Skeleton3D` sin posiciones hardcodeadas.
 
 ## Gate de Verificación
 ```powershell
